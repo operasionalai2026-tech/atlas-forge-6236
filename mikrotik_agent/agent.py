@@ -57,17 +57,12 @@ def save_state(state: dict) -> None:
     os.replace(tmp, config.STATE_FILE)
 
 
-# ── kirim WhatsApp (pakai jalur notifikasi yang sudah ada di bvr_sync) ──────
+# ── kirim WhatsApp (daemon lokal → Fonnte, tanpa Node.js) ───────────────────
 def _send(message: str, dry_run: bool) -> bool:
     if dry_run:
         print("\n" + "─" * 60 + "\n" + message + "\n" + "─" * 60)
         return True
-    try:
-        from bvr_sync.notifier import send_whatsapp
-    except Exception as e:
-        log.warning(f"Modul notifikasi tidak bisa dimuat ({e}) — pesan hanya dicatat di log.")
-        log.info(message)
-        return False
+    from .notify import send_whatsapp
     return send_whatsapp(message)
 
 

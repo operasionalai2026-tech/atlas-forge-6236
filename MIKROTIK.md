@@ -12,7 +12,7 @@ PC kantor (satu LAN dengan router)
   MikroTik ──► snapshot: CPU/RAM/suhu, interface, ping WAN, netwatch, default route, log login
      │
      ▼  aturan + konfirmasi 2x polling (anti alarm palsu)
-  masalah BARU ──► Claude menganalisis ──► WhatsApp (daemon lokal → fallback Fonnte)
+  masalah BARU ──► Claude menganalisis ──► WhatsApp (daemon lokal → Fonnte)
   masalah PULIH ──► "✅ Pulih (berlangsung X menit)"
   belum pulih  ──► pengingat tiap 60 menit
   jam 07:00    ──► laporan harian + ringkasan AI
@@ -106,8 +106,8 @@ ANTHROPIC_API_KEY=sk-ant-...             # dari platform.claude.com → API Keys
 # MIKROTIK_AI=0                          # matikan analisis AI (alert tetap jalan)
 ```
 
-WhatsApp memakai konfigurasi yang **sudah ada** (`WA_GROUP_ID` untuk daemon lokal `whatsapp/bot.js`,
-atau `FONNTE_TOKEN` + `FONNTE_TARGET`).
+WhatsApp memakai `WA_GROUP_ID` (daemon lokal `whatsapp/bot.js`) bila ada, lalu `FONNTE_TOKEN` +
+`FONNTE_TARGET`. Fonnte dikirim langsung dari Python, jadi Node.js **tidak wajib**.
 
 <details>
 <summary>Semua pengaturan (opsional) dan nilai default-nya</summary>

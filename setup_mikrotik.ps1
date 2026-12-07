@@ -129,6 +129,22 @@ $lines += 'MIKROTIK_USER=ai-monitor'
 $lines += "MIKROTIK_PASSWORD=$pw"
 $lines += "MIKROTIK_WAN_CAPACITY=${wan}:$speed"
 if ($key) { $lines += "ANTHROPIC_API_KEY=$key" } else { $lines += 'MIKROTIK_AI=0' }
+# WhatsApp: tanya token Fonnte kalau belum ada pengaturan WA sama sekali
+$adaWa = $lines | Where-Object { $_ -match '^(FONNTE_TOKEN|WA_GROUP_ID)=.+' }
+if (-not $adaWa) {
+    Write-Host ''
+    Info 'Notifikasi WhatsApp memakai Fonnte (daftar gratis di https://fonnte.com, sambungkan nomor WA,'
+    Info 'lalu salin token dari menu Device). Kosongkan (Enter) untuk mengisi nanti.'
+    $fToken = (Read-Host 'Token Fonnte').Trim()
+    if ($fToken) {
+        $fTarget = (Read-Host 'Nomor WhatsApp penerima alert (contoh 6281234567890)').Trim()
+        $lines = @($lines | Where-Object { $_ -notmatch '^(FONNTE_TOKEN|FONNTE_TARGET)=' })
+        $lines += "FONNTE_TOKEN=$fToken"
+        $lines += "FONNTE_TARGET=$fTarget"
+    } else {
+        Info 'WhatsApp belum diatur: alert hanya tercatat di log sampai token Fonnte diisi (jalankan installer lagi).'
+    }
+}
 [System.IO.File]::WriteAllLines($EnvFile, [string[]]$lines, (New-Object System.Text.UTF8Encoding($false)))
 Ok 'File env diperbarui'
 if (-not $key) { Info 'Analisis AI dimatikan. Jalankan installer ini lagi kapan saja untuk menambahkan API key.' }
@@ -152,7 +168,7 @@ while ($true) {
 Judul 'Langkah 6/7: Uji kirim WhatsApp'
 if (YaTidak 'Kirim laporan uji ke WhatsApp sekarang?') {
     & $py -m mikrotik_agent --report 2>&1 | Select-Object -Last 5 | ForEach-Object { Write-Host "$_" }
-    Info 'Cek WhatsApp Anda. Kalau tidak masuk, periksa WA_GROUP_ID atau FONNTE_TOKEN/FONNTE_TARGET di file env.'
+    Info 'Cek WhatsApp Anda. Kalau tidak masuk, jalankan installer lagi dan periksa token Fonnte serta nomor tujuan.'
 }
 
 # --- 7. Jadwal otomatis ---
