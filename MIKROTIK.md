@@ -58,6 +58,25 @@ dan otomatis dikirim begitu internet kembali, bersama pesan "✅ Pulih" dan dura
 
 ---
 
+## Fitur tambahan
+
+| Fitur | Cara mengaktifkan |
+|-------|-------------------|
+| 🤖 **Analisis AI**: alert disertai penyebab dan langkah perbaikan, plus ringkasan laporan harian | Klik dua kali **`AKTIFKAN_AI.bat`**, lalu tempel API key dari platform.claude.com |
+| 💬 **Tanya lewat WhatsApp**: chat ke nomor bot, misalnya `status`, `top`, `kuota`, `ping google.com`, `cari kasir`. Kalau AI aktif, bisa bertanya bebas seperti "kenapa internet lambat?" | Klik dua kali **`PASANG_TANYA_WA.bat`** (memasang Node.js dan bot), lalu scan QR dengan nomor bot |
+| 📊 **Perangkat paling boros bandwidth**: muncul otomatis di alert "bandwidth penuh" dan di laporan harian (perkiraan kuota per perangkat), serta lewat perintah `top` / `kuota` | Sudah aktif. Data diambil dari tabel koneksi router tiap 5 menit (`MIKROTIK_TOP_INTERVAL`) |
+
+Siapa yang boleh bertanya ke bot:
+- **Chat pribadi**: nomor di `FONNTE_TARGET` (penerima alert), atau daftar `MIKROTIK_WA_ALLOWED=62xxx,62yyy`.
+- **Grup**: mention bot, lalu awali pertanyaan dengan `jaringan`, `internet`, atau `wifi`. Ini hanya berlaku
+  di grup yang terdaftar di `MIKROTIK_WA_GROUPS` (ID grup bisa dilihat di http://127.0.0.1:4001/groups).
+
+Bot tanya-jawab juga **hanya bisa membaca**. Kalau diminta memblokir perangkat atau me-restart router,
+bot menjelaskan bahwa ia tidak bisa melakukannya dan memberikan perintah untuk dijalankan sendiri.
+
+Catatan tentang angka kuota per perangkat: angka ini adalah **perkiraan**. Koneksi yang sangat singkat
+(lebih pendek dari jeda pengambilan sampel) tidak terhitung, jadi total sebenarnya bisa sedikit lebih besar.
+
 ## 1. Siapkan router (sekali saja)
 
 Buka **Winbox → New Terminal**, lalu jalankan baris di bawah. Ganti `192.168.88.10` dengan IP PC yang
