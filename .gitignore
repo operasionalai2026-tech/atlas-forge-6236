@@ -31,3 +31,6 @@ whatsapp/qr.png
 Thumbs.db
 .vscode/
 scratchpad/
+
+# Agent MikroTik — berisi password router
+perintah_router.txt

@@ -21,6 +21,18 @@ PC kantor (satu LAN dengan router)
 > Agent **tidak pernah mengubah konfigurasi router**. Semua perintahnya hanya `print` dan `ping`,
 > dan user router yang dipakai sebaiknya user read-only (lihat langkah 1).
 
+## Cara paling mudah: installer otomatis
+
+1. Klik dua kali **`PASANG_MIKROTIK.bat`**, lalu pilih **Yes** saat Windows meminta izin.
+2. Jawab beberapa pertanyaannya. Tekan Enter untuk memakai jawaban default.
+3. Saat diminta, buka **Winbox → New Terminal**, tekan **Ctrl+V**, lalu Enter. Perintahnya sudah
+   disalin otomatis, termasuk password acak untuk user `ai-monitor`.
+4. Selesai. Agent langsung berjalan dan otomatis aktif setiap kali komputer menyala.
+   Cek kondisinya kapan saja dengan **`STATUS_MIKROTIK.bat`**.
+
+Installer mengerjakan langkah 1–4 di bawah secara otomatis. Bagian berikut hanya perlu dibaca
+kalau ingin memasang secara manual atau mengubah pengaturan.
+
 ## Yang dipantau
 
 | Cek | Kapan alert | Level |
