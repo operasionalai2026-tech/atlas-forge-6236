@@ -361,3 +361,13 @@ def test_bw_disabled_by_default(bw, monkeypatch):
     bandwidth, _, _ = bw
     monkeypatch.setattr(config, "BW_ENABLED", False)
     assert "belum diaktifkan" in bandwidth.handle("#bw 482913 daftar", ME)
+
+
+def test_help_hides_bw_for_question_only_numbers(bw):
+    from mikrotik_agent import ask
+    owner = ask.answer("menu", ME)
+    other = ask.answer("menu", ["6281372246963"])
+    assert "#bw" in owner
+    assert "#bw" not in other and "status" in other
+    # nomor tambahan tetap tidak bisa mengatur bandwidth
+    assert "tidak diizinkan" in ask.answer("#bw 482913 daftar", ["6281372246963"]).lower()

@@ -200,7 +200,10 @@ def answer(question: str, from_ids=None, channel: str = "dm") -> str:
         if bw is not None:
             return bw
         if q.lower() in ("help", "bantuan", "menu", "?"):
-            return HELP
+            if config.BW_ENABLED and bandwidth._allowed(from_ids):
+                return HELP
+            # nomor yang hanya boleh bertanya tidak perlu tahu perintah #bw
+            return "\n".join(l for l in HELP.splitlines() if "#bw" not in l)
         if not q:
             return ""
         # 2) perintah baca yang persis (status, top, ...) — cepat & tanpa biaya

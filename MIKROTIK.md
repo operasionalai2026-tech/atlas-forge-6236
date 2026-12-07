@@ -68,6 +68,9 @@ dan otomatis dikirim begitu internet kembali, bersama pesan "✅ Pulih" dan dura
 
 Siapa yang boleh bertanya ke bot:
 - **Chat pribadi**: nomor di `FONNTE_TARGET` (penerima alert), atau daftar `MIKROTIK_WA_ALLOWED=62xxx,62yyy`.
+  Untuk menambah nomor lain (misalnya teknisi), klik dua kali **`ATUR_PENANYA_WA.bat`** dan ketik nomornya.
+  Nomor tambahan hanya bisa cek/bertanya. Izin `#bw` tetap dikunci ke nomor pemilik lewat `MIKROTIK_BW_ALLOWED`,
+  dan menu yang mereka terima tidak menampilkan `#bw`.
 - **Grup**: mention bot, lalu awali pertanyaan dengan `jaringan`, `internet`, atau `wifi`. Ini hanya berlaku
   di grup yang terdaftar di `MIKROTIK_WA_GROUPS` (ID grup bisa dilihat di http://127.0.0.1:4001/groups).
 
