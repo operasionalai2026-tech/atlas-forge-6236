@@ -15,9 +15,30 @@ function Info($t) { Write-Host $t -ForegroundColor Gray }
 function Ok($t) { Write-Host "OK  $t" -ForegroundColor Green }
 function Gagal($t) { Write-Host ''; Write-Host "GAGAL: $t" -ForegroundColor Red; exit 1 }
 function Tanya($pesan, $default) {
-    $jawab = Read-Host "$pesan [$default]"
+    $jawab = Read-Host "$pesan [$default] (Enter = setuju)"
     if ([string]::IsNullOrWhiteSpace($jawab)) { return $default }
-    return $jawab.Trim()
+    $jawab = $jawab.Trim()
+    # "yes", "ya", "ok", "betul" dsb dianggap setuju dengan jawaban default
+    if ($jawab -match '^(y|yes|ya|iya|ok|oke|betul|benar|setuju)$') { return $default }
+    return $jawab
+}
+function IpValid($ip) {
+    return ("$ip" -match '^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$')
+}
+function TanyaIP($pesan, $default) {
+    while ($true) {
+        $ip = Tanya $pesan $default
+        if (IpValid $ip) { return $ip }
+        Write-Host "  '$ip' bukan alamat IP. Contoh yang benar: 192.168.1.1  (atau tekan Enter saja)" -ForegroundColor Yellow
+        if (-not (IpValid $default)) { $default = '' }
+    }
+}
+function TanyaAngka($pesan, $default) {
+    while ($true) {
+        $n = Tanya $pesan $default
+        if ("$n" -match '^\d+$' -and [int]$n -gt 0) { return $n }
+        Write-Host "  Isi dengan angka saja, contoh: $default" -ForegroundColor Yellow
+    }
 }
 function YaTidak($pesan) {
     $j = Read-Host "$pesan (Y/n)"
@@ -73,8 +94,8 @@ if ($net) {
     $prefix = [int]@($net.IPv4Address)[0].PrefixLength
     $gw = @($net.IPv4DefaultGateway)[0].NextHop
 }
-$routerIp = Tanya 'IP router MikroTik' $gw
-$pcIp = Tanya 'IP komputer ini' $pcIp
+$routerIp = TanyaIP 'IP router MikroTik' $gw
+$pcIp = TanyaIP 'IP komputer ini' $pcIp
 $subnet = Hitung-Subnet $pcIp $prefix
 
 $chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'.ToCharArray()
@@ -104,7 +125,7 @@ Read-Host 'Kalau sudah ditempel di Winbox, tekan Enter di sini untuk lanjut'
 # --- 4. File env ---
 Judul 'Langkah 4/7: Pengaturan'
 $wan = Tanya 'Nama port internet (WAN) di router' 'ether1'
-$speed = Tanya 'Kecepatan paket internet dari ISP (Mbps)' '100'
+$speed = TanyaAngka 'Kecepatan paket internet dari ISP (Mbps)' '100'
 
 $lines = @()
 if (Test-Path $EnvFile) { $lines = @(Get-Content -Path $EnvFile -Encoding UTF8) }
