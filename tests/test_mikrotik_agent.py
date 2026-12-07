@@ -177,3 +177,63 @@ def test_outbox_retries_when_send_fails(monkeypatch):
     assert len(state["outbox"]) == 1
     agent.deliver(state, None, dry_run=False)
     assert state["outbox"] == [] and "pesan 1" in sent[-1]
+
+
+# ── pemakaian bandwidth per perangkat & tanya-jawab ────────────────────────
+def _conn(cid, src, dst, up, down):
+    return {".id": cid, "src-address": src, "dst-address": dst, "orig-bytes": up, "repl-bytes": down}
+
+
+def test_usage_delta_counts_lan_to_internet_only():
+    api = FakeApi()
+    api.data[("ip", "firewall", "connection")] = [
+        _conn("*1", "192.168.3.25:5000", "142.250.1.1:443", 1_000, 50_000),
+        _conn("*2", "192.168.3.30:6000", "192.168.3.1:53", 10, 10),   # LAN→router: diabaikan
+        _conn("*3", "36.1.2.3:4000", "192.168.3.25:80", 10, 10),      # masuk dari internet: diabaikan
+    ]
+    first = routeros.conn_sample(api)
+    assert set(first) == {"*1"}
+    assert routeros.usage_delta(None, first) == {}  # sampel pertama hanya patokan
+
+    api.data[("ip", "firewall", "connection")] = [
+        _conn("*1", "192.168.3.25:5000", "142.250.1.1:443", 3_000, 1_050_000),
+        _conn("*4", "192.168.3.40:7000", "1.1.1.1:443", 500, 9_000),  # koneksi baru: dihitung penuh
+    ]
+    delta = routeros.usage_delta(first, routeros.conn_sample(api))
+    assert delta["192.168.3.25"] == [1_000_000, 2_000]
+    assert delta["192.168.3.40"] == [9_000, 500]
+
+
+def test_daily_report_lists_top_devices(monkeypatch):
+    monkeypatch.setattr(agent, "_USAGE", {"prev": None, "ts": 0.0})
+    api, state = FakeApi(), {}
+    api.data[("ip", "dhcp-server", "lease")] = [{"address": "192.168.3.25", "host-name": "Laptop-Budi", "status": "bound"}]
+    api.data[("ip", "address")] = [{"address": "192.168.3.1/24", "interface": "bridge"}]
+
+    def poll_with_conns(down, ts):
+        api.data[("ip", "firewall", "connection")] = [_conn("*1", "192.168.3.25:5000", "8.8.4.4:443", 10, down)]
+        snap = routeros.collect(api)
+        snap.update(ts=ts, conn_sample=routeros.conn_sample(api), device_names=routeros.device_names(api))
+        agent.poll(state, dry_run=True, snap=snap)
+
+    poll_with_conns(0, 0)
+    poll_with_conns(3_000_000_000, 300)
+    assert state["daily"]["devices"]["192.168.3.25"][:2] == [3_000_000_000, 0]
+    assert state["daily"]["devices"]["192.168.3.25"][2] == "Laptop-Budi"
+
+    monkeypatch.setattr(agent, "take_snapshot", lambda *a, **k: {**routeros.collect(api), "ts": 400})
+    msg = agent.report(state, dry_run=True)
+    assert "Laptop-Budi (192.168.3.25): ↓3.00 GB" in msg
+
+
+def test_basic_answer_without_ai(monkeypatch):
+    from mikrotik_agent import ask
+    api = FakeApi()
+    api.data[("ip", "dhcp-server", "lease")] = [{"address": "192.168.3.30", "comment": "Kasir", "mac-address": "CC:DD", "status": "bound"}]
+    monkeypatch.setattr(routeros, "connect", lambda: api)
+    monkeypatch.setattr(agent, "load_state", lambda: {})
+    assert "Status RB-Kantor" in ask.basic_answer("status")
+    assert "Kasir — 192.168.3.30" in ask.basic_answer("cari kasir")
+    assert "loss 0%" in ask.basic_answer("ping google.com")
+    assert "Perintah yang bisa dipakai" in ask.answer("menu")
+    assert ask.ping("google.com; /system reboot") == "Alamat tidak valid."

@@ -95,14 +95,27 @@ def _dur(sec: float) -> str:
     return f"{h} jam {m} menit" if h < 24 else f"{h // 24} hari {h % 24} jam"
 
 
-def take_snapshot() -> dict:
+# sampel tabel koneksi sebelumnya (di memori proses --loop) untuk hitung pemakaian per perangkat
+_USAGE: dict = {"prev": None, "ts": 0.0}
+
+
+def fmt_rate(bps: float) -> str:
+    return checks._fmt_rate(bps)
+
+
+def fmt_bytes(b: float) -> str:
+    return f"{b / 1e9:.2f} GB" if b >= 1e9 else f"{b / 1e6:.0f} MB"
+
+
+def _usage_due(now: float) -> bool:
+    return config.TOP_INTERVAL_MIN > 0 and now - _USAGE["ts"] >= config.TOP_INTERVAL_MIN * 60 - 5
+
+
+def with_router(fn):
+    """Buka koneksi API, jalankan fn(api), tutup lagi."""
+    api = routeros.connect()
     try:
-        api = routeros.connect()
-    except Exception as e:
-        return {"ts": time.time(), "time": datetime.now().isoformat(timespec="seconds"),
-                "errors": {}, "unreachable": f"{type(e).__name__}: {e}"[:200]}
-    try:
-        return routeros.collect(api)
+        return fn(api)
     finally:
         try:
             api.close()
@@ -110,10 +123,67 @@ def take_snapshot() -> dict:
             pass
 
 
-def _accumulate_daily(state: dict, snap: dict, metrics: dict) -> None:
-    d = state.setdefault("daily", {"since": snap["ts"], "samples": 0, "cpu_sum": 0.0, "cpu_max": 0.0,
+def take_snapshot(with_usage: bool = False) -> dict:
+    try:
+        api = routeros.connect()
+    except Exception as e:
+        return {"ts": time.time(), "time": datetime.now().isoformat(timespec="seconds"),
+                "errors": {}, "unreachable": f"{type(e).__name__}: {e}"[:200]}
+    try:
+        snap = routeros.collect(api)
+        if with_usage:
+            try:
+                snap["conn_sample"] = routeros.conn_sample(api)
+                snap["device_names"] = routeros.device_names(api)
+            except Exception as e:
+                snap["errors"]["connections"] = f"{type(e).__name__}: {e}"[:200]
+        return snap
+    finally:
+        try:
+            api.close()
+        except Exception:
+            pass
+
+
+def _daily(state: dict, ts: float) -> dict:
+    d = state.setdefault("daily", {"since": ts, "samples": 0, "cpu_sum": 0.0, "cpu_max": 0.0,
                                    "rtt_sum": 0.0, "rtt_n": 0, "loss_max": 0.0, "bytes": {},
                                    "unreachable_polls": 0})
+    d.setdefault("devices", {})
+    return d
+
+
+def _accumulate_usage(state: dict, snap: dict) -> None:
+    cur = snap.get("conn_sample")
+    if cur is None:
+        return
+    delta = routeros.usage_delta(_USAGE["prev"], cur)
+    _USAGE.update(prev=cur, ts=snap["ts"])
+    devs = _daily(state, snap["ts"])["devices"]
+    names = snap.get("device_names") or {}
+    for ip, (down, up) in delta.items():
+        acc = devs.setdefault(ip, [0.0, 0.0, None])
+        acc[0] += down
+        acc[1] += up
+        if names.get(ip):
+            acc[2] = names[ip]["name"]
+
+
+def measure_top(seconds: float = 5, limit: int = 5) -> list[dict]:
+    try:
+        return with_router(lambda api: routeros.top_devices(api, seconds, limit))
+    except Exception as e:
+        log.warning(f"Gagal mengukur pemakai bandwidth: {e}")
+        return []
+
+
+def format_top(rows: list[dict]) -> list[str]:
+    return [f"{i}. {r['name']} ({r['ip']}) ↓{fmt_rate(r['down_bps'])} ↑{fmt_rate(r['up_bps'])}"
+            for i, r in enumerate(rows, 1)]
+
+
+def _accumulate_daily(state: dict, snap: dict, metrics: dict) -> None:
+    d = _daily(state, snap["ts"])
     d["samples"] += 1
     if snap.get("unreachable"):
         d["unreachable_polls"] += 1
@@ -136,9 +206,10 @@ def _accumulate_daily(state: dict, snap: dict, metrics: dict) -> None:
 
 # ── satu siklus polling ─────────────────────────────────────────────────────
 def poll(state: dict, dry_run: bool = False, snap: dict | None = None) -> dict:
-    snap = snap if snap is not None else take_snapshot()
+    snap = snap if snap is not None else take_snapshot(with_usage=_usage_due(time.time()))
     now = snap["ts"]
     issues, metrics = checks.evaluate(snap, state)
+    _accumulate_usage(state, snap)
     label = router_label(snap)
     if snap.get("identity"):
         state["identity"] = snap["identity"]
@@ -196,6 +267,11 @@ def poll(state: dict, dry_run: bool = False, snap: dict | None = None) -> dict:
     if alerts:
         lines = [f"🚨 *Gangguan jaringan — {label}*"]
         lines += [f"{SEV_ICON.get(v['severity'], '•')} {v['msg']}" for v in alerts.values()]
+        if any(k.startswith("wan_util:") for k in alerts):
+            top = measure_top(5, 5)
+            if top:
+                metrics["top_devices"] = top
+                lines += ["", "📊 *Pemakai bandwidth terbesar saat ini:*"] + format_top(top)
         skip_ai = "internet_down" in active or "router_unreachable" in active
         analysis = None if skip_ai else ai.diagnose(alerts, active, snap, metrics, history)
         if analysis:
@@ -232,6 +308,7 @@ def report(state: dict, dry_run: bool = False) -> str:
     label = router_label(snap)
     window_start = datetime.fromtimestamp(since).isoformat(timespec="minutes")
     incidents = [h for h in state.get("history", []) if h["start"] >= window_start]
+    top_dev = sorted(d.get("devices", {}).items(), key=lambda x: -(x[1][0] + x[1][1]))[:5]
     top_if = sorted(((n, b[0] + b[1], b) for n, b in d.get("bytes", {}).items()),
                     key=lambda x: -x[1])[:5]
 
@@ -246,6 +323,9 @@ def report(state: dict, dry_run: bool = False) -> str:
         "ping_rata2_ms": round(d["rtt_sum"] / d["rtt_n"], 1) if d.get("rtt_n") else None,
         "ping_loss_maks_pct": d.get("loss_max"),
         "trafik_teratas_GB": {n: {"download": round(b[0] / 1e9, 2), "upload": round(b[1] / 1e9, 2)} for n, _, b in top_if},
+        "perangkat_teratas_GB_perkiraan": {
+            (info[2] or ip): {"ip": ip, "download": round(info[0] / 1e9, 2), "upload": round(info[1] / 1e9, 2)}
+            for ip, info in top_dev},
         "dhcp_clients": snap.get("dhcp"),
         "insiden": incidents,
         "masalah_masih_aktif": [a["msg"] for a in state.get("active", {}).values()],
@@ -261,6 +341,10 @@ def report(state: dict, dry_run: bool = False) -> str:
         lines.append(f"Ping rata2 {summary['ping_rata2_ms']} ms (loss maks {summary['ping_loss_maks_pct']:.0f}%)")
     for n, info in summary["trafik_teratas_GB"].items():
         lines.append(f"• {n}: ↓{info['download']} GB ↑{info['upload']} GB")
+    if top_dev:
+        lines.append("Perangkat paling boros (perkiraan):")
+        lines += [f"{i}. {info[2] or ip} ({ip}): ↓{fmt_bytes(info[0])} ↑{fmt_bytes(info[1])}"
+                  for i, (ip, info) in enumerate(top_dev, 1)]
     lines.append(f"Insiden: {len(incidents)} · masih aktif: {len(summary['masalah_masih_aktif'])}")
     narrative = ai.daily_report(summary)
     if narrative:
@@ -286,6 +370,9 @@ def _report_due(state: dict) -> bool:
 
 def run_loop(dry_run: bool = False) -> None:
     log.info(f"Agent MikroTik mulai — router {config.HOST}:{config.PORT}, interval {config.INTERVAL_SEC} dtk.")
+    if config.ASK_PORT:
+        from . import ask
+        ask.start_server(config.ASK_PORT)
     while True:
         started = time.time()
         state = load_state()

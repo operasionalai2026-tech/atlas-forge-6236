@@ -5,6 +5,7 @@
   python -m mikrotik_agent --loop          jalan terus (polling tiap MIKROTIK_INTERVAL detik
                                            + laporan harian jam MIKROTIK_REPORT_TIME)
   python -m mikrotik_agent --report        kirim laporan harian sekarang
+  python -m mikrotik_agent --ask "kenapa internet lambat?"   tanya-jawab (sama seperti lewat WhatsApp)
   tambahkan --dry-run untuk mencetak pesan ke layar, bukan ke WhatsApp
 """
 from __future__ import annotations
@@ -24,6 +25,7 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--once", action="store_true", help="satu kali polling")
     mode.add_argument("--loop", action="store_true", help="polling terus-menerus")
     mode.add_argument("--report", action="store_true", help="kirim laporan harian sekarang")
+    mode.add_argument("--ask", metavar="PERTANYAAN", help="tanya kondisi jaringan (AI bila ada API key)")
     mode.add_argument("--reset", action="store_true", help="hapus state (baseline interface, riwayat)")
     ap.add_argument("--dry-run", action="store_true", help="cetak pesan ke layar, jangan kirim WhatsApp")
     args = ap.parse_args(argv)
@@ -49,6 +51,11 @@ def main(argv: list[str] | None = None) -> int:
         for v in issues.values():
             print(f"  {agent.SEV_ICON.get(v['severity'], '•')} {v['msg']}")
         return 1 if snap.get("unreachable") else 0
+
+    if args.ask is not None:
+        from . import ask
+        print(ask.answer(args.ask))
+        return 0
 
     if args.loop:
         try:

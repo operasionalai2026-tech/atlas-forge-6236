@@ -31,6 +31,55 @@ const {
   fetchLatestBaileysVersion,
 } = require('@whiskeysockets/baileys');
 const { handleQuery } = require('./query-handler');
+const { get: envGet } = require('./db');
+
+// ── tanya-jawab jaringan MikroTik (diteruskan ke agent Python di PC ini) ────
+// • Chat PRIBADI ke nomor bot dari nomor yang diizinkan → semua pesan = pertanyaan jaringan.
+//   Nomor diizinkan: MIKROTIK_WA_ALLOWED, atau FONNTE_TARGET (penerima alert) bila kosong.
+// • Di GRUP: mention bot + awali dengan "jaringan"/"internet"/"wifi"/"router",
+//   hanya di grup MIKROTIK_WA_GROUPS (atau WA_GROUP_ID).
+const ASK_URL = envGet('MIKROTIK_ASK_URL', 'http://127.0.0.1:4002/ask');
+const NET_PREFIX = /^(jaringan|internet|wifi|router|mikrotik|net)\b[:,\s]*/i;
+const csv = (v) => String(v || '').split(',').map((x) => x.trim()).filter(Boolean);
+const ALLOWED_NUMBERS = csv(envGet('MIKROTIK_WA_ALLOWED', '') || envGet('FONNTE_TARGET', ''))
+  .map((n) => n.replace(/[^0-9]/g, '').replace(/^0/, '62'));
+const ALLOWED_GROUPS = csv(envGet('MIKROTIK_WA_GROUPS', '') || envGet('WA_GROUP_ID', ''));
+
+function senderIds(key) {
+  // WhatsApp kadang memakai LID (bukan nomor) — kumpulkan semua kandidat id pengirim
+  return [key.remoteJid, key.senderPn, key.remoteJidAlt, key.participant, key.participantPn]
+    .filter(Boolean)
+    .map((j) => String(j).split('@')[0].split(':')[0]);
+}
+
+async function askNetwork(question, from) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 180000);
+  try {
+    const res = await fetch(ASK_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question, from }),
+      signal: ctrl.signal,
+    });
+    const data = await res.json();
+    return data.answer || '⚠️ Agent MikroTik tidak memberi jawaban.';
+  } catch (e) {
+    return '⚠️ Agent MikroTik tidak bisa dihubungi. Pastikan agent berjalan di PC (cek STATUS_MIKROTIK.bat).';
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function replyNetwork(m, question) {
+  // kalau jawabannya lama (AI sedang mengecek router), kirim tanda sedang diproses
+  const waiting = setTimeout(() => {
+    sock.sendMessage(m.key.remoteJid, { text: '⏳ Sebentar, saya cek router...' }, { quoted: m }).catch(() => {});
+  }, 4000);
+  const answer = await askNetwork(question, senderIds(m.key)[0]);
+  clearTimeout(waiting);
+  await sock.sendMessage(m.key.remoteJid, { text: answer }, { quoted: m });
+}
 
 const SESSION_DIR = path.join(__dirname, 'session');
 const PORT = parseInt(process.env.WA_PORT || '4001', 10);
@@ -105,11 +154,36 @@ async function startSock() {
         console.log(`[debug] pesan dari=${m.key.remoteJid} fromMe=${m.key.fromMe} hasMsg=${!!m.message} mentioned=${JSON.stringify(mentioned)} ownNumber=${ownNumber}`);
 
         if (m.key.fromMe || !m.message) continue;
+        const isGroup = String(m.key.remoteJid || '').endsWith('@g.us');
+
+        // chat pribadi → pertanyaan jaringan (hanya dari nomor yang diizinkan)
+        if (!isGroup) {
+          const text = extractText(m.message).trim();
+          if (!text) continue;
+          const ids = senderIds(m.key);
+          if (!ids.some((id) => ALLOWED_NUMBERS.includes(id))) {
+            console.log(`[jaringan] chat dari ${ids.join(' / ')} diabaikan — tambahkan ke MIKROTIK_WA_ALLOWED di file env bila perlu.`);
+            continue;
+          }
+          console.log(`[jaringan] dari ${ids[0]}: "${text}"`);
+          await replyNetwork(m, text);
+          continue;
+        }
+
         if (!mentionsBot(m.message)) continue;
 
         const raw = extractText(m.message);
         const question = stripMention(raw);
         console.log(`[tanya] dari ${m.key.remoteJid}: "${question}"`);
+
+        if (NET_PREFIX.test(question)) {
+          if (!ALLOWED_GROUPS.includes(m.key.remoteJid)) {
+            await sock.sendMessage(m.key.remoteJid, { text: '🚫 Info jaringan tidak diizinkan untuk grup ini.' }, { quoted: m });
+            continue;
+          }
+          await replyNetwork(m, question.replace(NET_PREFIX, '') || 'status');
+          continue;
+        }
 
         const answer = await handleQuery(question, m.key.remoteJid);
         await sock.sendMessage(m.key.remoteJid, { text: answer }, { quoted: m });

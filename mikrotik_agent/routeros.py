@@ -6,6 +6,7 @@ Tiap bagian dibungkus try/except: satu bagian gagal (mis. /system/health
 tidak ada di CHR) tidak menggagalkan seluruh snapshot.
 """
 from __future__ import annotations
+import ipaddress
 import re
 import ssl
 import time
@@ -95,8 +96,8 @@ def _rows(api, *path: str) -> list[dict]:
     return [dict(r) for r in api.path(*path)]
 
 
-def _ping(api, target: str) -> dict:
-    replies = list(api("/ping", address=target, count=config.PING_COUNT))
+def _ping(api, target: str, count: int | None = None) -> dict:
+    replies = list(api("/ping", address=target, count=count or config.PING_COUNT))
     summary = replies[-1] if replies else {}
     sent = _num(summary.get("sent")) or 0
     received = _num(summary.get("received")) or 0
@@ -212,3 +213,147 @@ def collect(api) -> dict:
     section("dhcp", dhcp_leases)
     section("logs", login_logs)
     return snap
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  Pemakaian bandwidth per perangkat (dari tabel koneksi /ip/firewall/connection)
+#  orig-bytes = upload dari perangkat, repl-bytes = download ke perangkat.
+# ═══════════════════════════════════════════════════════════════════════════
+_CONN_FIELDS = (".id", "src-address", "dst-address", "orig-bytes", "repl-bytes")
+
+
+def _select(api, path: tuple, fields: tuple) -> list[dict]:
+    """print dengan .proplist (hemat CPU router); fallback ke print biasa."""
+    p = api.path(*path)
+    sel = getattr(p, "select", None)
+    rows = sel(*fields) if callable(sel) else p
+    return [dict(r) for r in rows]
+
+
+def _ip_only(addr: Any) -> str:
+    s = str(addr or "")
+    return s.rsplit(":", 1)[0] if s.count(":") == 1 else s
+
+
+def _is_private(ip: str) -> bool:
+    try:
+        return ipaddress.ip_address(ip).is_private
+    except ValueError:
+        return False
+
+
+def device_names(api) -> dict[str, dict]:
+    """IP → {name, mac} dari DHCP lease (comment > host-name > MAC) + IP router sendiri."""
+    out: dict[str, dict] = {}
+    try:
+        for r in _rows(api, "ip", "dhcp-server", "lease"):
+            ip = r.get("active-address") or r.get("address")
+            if not ip:
+                continue
+            name = r.get("comment") or r.get("host-name") or r.get("active-mac-address") or r.get("mac-address")
+            out[str(ip)] = {"name": str(name or ip), "mac": r.get("active-mac-address") or r.get("mac-address")}
+    except Exception:
+        pass
+    try:
+        for r in _rows(api, "ip", "address"):
+            ip = str(r.get("address", "")).split("/")[0]
+            if ip:
+                out[ip] = {"name": f"Router sendiri ({r.get('interface')})", "mac": None}
+    except Exception:
+        pass
+    return out
+
+
+def conn_sample(api) -> dict[str, list]:
+    """Koneksi perangkat LAN → internet: {conn_id: [ip, orig_bytes, repl_bytes]}."""
+    out: dict[str, list] = {}
+    for r in _select(api, ("ip", "firewall", "connection"), _CONN_FIELDS):
+        src, dst = _ip_only(r.get("src-address")), _ip_only(r.get("dst-address"))
+        if not _is_private(src) or _is_private(dst):
+            continue
+        out[str(r.get(".id"))] = [src, _num(r.get("orig-bytes")) or 0, _num(r.get("repl-bytes")) or 0]
+    return out
+
+
+def usage_delta(prev: dict | None, cur: dict) -> dict[str, list]:
+    """Selisih byte per IP antara dua sampel: {ip: [download, upload]}.
+    Koneksi baru dihitung penuh; koneksi yang counternya turun (id dipakai ulang) diabaikan."""
+    out: dict[str, list] = {}
+    for cid, (ip, orig, repl) in cur.items():
+        old = (prev or {}).get(cid)
+        if old and old[0] == ip:
+            d_up, d_down = orig - old[1], repl - old[2]
+            if d_up < 0 or d_down < 0:
+                continue
+        elif prev is None:
+            continue  # sampel pertama hanya jadi patokan
+        else:
+            d_up, d_down = orig, repl
+        acc = out.setdefault(ip, [0.0, 0.0])
+        acc[0] += d_down
+        acc[1] += d_up
+    return out
+
+
+def top_devices(api, seconds: float = 5, limit: int = 10) -> list[dict]:
+    """Ukur pemakaian bandwidth per perangkat selama `seconds` detik (real-time)."""
+    seconds = max(2.0, min(float(seconds), 30.0))
+    first = conn_sample(api)
+    t0 = time.time()
+    time.sleep(seconds)
+    second = conn_sample(api)
+    dt = max(0.5, time.time() - t0)
+    names = device_names(api)
+    rows = []
+    for ip, (down, up) in usage_delta(first, second).items():
+        if down + up <= 0:
+            continue
+        info = names.get(ip, {})
+        rows.append({"ip": ip, "name": info.get("name", ip), "mac": info.get("mac"),
+                     "down_bps": round(down * 8 / dt), "up_bps": round(up * 8 / dt)})
+    rows.sort(key=lambda r: -(r["down_bps"] + r["up_bps"]))
+    return rows[:limit]
+
+
+def interface_rates(api, seconds: float = 3) -> dict[str, dict]:
+    """Laju trafik per interface (bps) dari selisih counter selama `seconds` detik."""
+    seconds = max(1.0, min(float(seconds), 15.0))
+    a = {r.get("name"): r for r in _rows(api, "interface")}
+    t0 = time.time()
+    time.sleep(seconds)
+    b = {r.get("name"): r for r in _rows(api, "interface")}
+    dt = max(0.5, time.time() - t0)
+    out = {}
+    for name, rb in b.items():
+        ra = a.get(name)
+        if not ra or _bool(rb.get("disabled")):
+            continue
+        rx0, tx0 = _num(ra.get("rx-byte")) or 0, _num(ra.get("tx-byte")) or 0
+        rx1, tx1 = _num(rb.get("rx-byte")) or 0, _num(rb.get("tx-byte")) or 0
+        if rx1 < rx0 or tx1 < tx0:
+            continue
+        out[str(name)] = {"rx_bps": round((rx1 - rx0) * 8 / dt), "tx_bps": round((tx1 - tx0) * 8 / dt),
+                          "running": _bool(rb.get("running")), "comment": rb.get("comment")}
+    return out
+
+
+def recent_logs(api, keyword: str = "", limit: int = 30) -> list[dict]:
+    rows = _rows(api, "log")
+    if keyword:
+        k = keyword.lower()
+        rows = [r for r in rows if k in str(r.get("message", "")).lower() or k in str(r.get("topics", "")).lower()]
+    return [{"time": r.get("time"), "topics": r.get("topics"), "message": r.get("message")}
+            for r in rows[-max(1, min(int(limit), 100)):]]
+
+
+def find_devices(api, keyword: str) -> list[dict]:
+    """Cari perangkat di DHCP lease berdasarkan nama / IP / MAC."""
+    k = (keyword or "").lower().strip()
+    out = []
+    for r in _rows(api, "ip", "dhcp-server", "lease"):
+        hay = " ".join(str(r.get(f, "")) for f in ("address", "active-address", "mac-address", "host-name", "comment")).lower()
+        if not k or k in hay:
+            out.append({"ip": r.get("active-address") or r.get("address"), "mac": r.get("mac-address"),
+                        "host_name": r.get("host-name"), "comment": r.get("comment"), "status": r.get("status"),
+                        "last_seen": r.get("last-seen")})
+    return out[:30]

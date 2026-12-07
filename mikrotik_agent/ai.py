@@ -49,6 +49,8 @@ def _compact_snapshot(snap: dict, metrics: dict) -> dict:
         out["recent_login_failures"] = [e["message"] for e in snap["logs"]["fails"][-10:]]
     if metrics.get("rates"):
         out["traffic_rate_bps"] = metrics["rates"]
+    if metrics.get("top_devices"):
+        out["top_devices_now"] = metrics["top_devices"]
     if snap.get("errors"):
         out["collect_errors"] = snap["errors"]
     if snap.get("unreachable"):
@@ -117,3 +119,64 @@ def diagnose(new_issues: dict, active_issues: dict, snap: dict, metrics: dict, h
 def daily_report(summary: dict) -> str | None:
     return _ask(SYSTEM_PROMPT, REPORT_PROMPT + "\n```json\n"
                 + json.dumps(summary, ensure_ascii=False, default=str) + "\n```")
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  Tanya-jawab bebas (dipakai bot WhatsApp): Claude memanggil alat BACA router
+# ═══════════════════════════════════════════════════════════════════════════
+ASK_SYSTEM = """Kamu asisten jaringan untuk router MikroTik milik sebuah usaha kecil di Indonesia. \
+Pengguna bertanya lewat WhatsApp, biasanya orang non-teknis.
+
+- Selalu cek data nyata dengan alat yang tersedia sebelum menjawab; jangan menebak angka.
+- Alatmu hanya bisa MEMBACA. Kamu tidak bisa mengubah konfigurasi, memblokir perangkat, atau \
+me-restart router. Kalau diminta, jelaskan itu, lalu beri perintah RouterOS yang bisa dijalankan \
+manual di Winbox Terminal, ditandai "⚠️ ubah konfigurasi", dan jangan pernah menyarankan reset \
+atau hapus konfigurasi.
+- Untuk "internet lambat": cek status (ping, CPU, interface), lalu pemakai bandwidth terbesar.
+- Jawab dalam bahasa Indonesia sederhana, format WhatsApp (*tebal*, tanpa heading/tabel markdown), \
+maksimal sekitar 15 baris. Sebut nama perangkat (bukan cuma IP) kalau ada."""
+
+
+def run_agent(question: str, tool_funcs: list) -> str | None:
+    """Jalankan Claude dengan alat (fungsi Python biasa ber-docstring). None kalau AI tidak tersedia."""
+    if not config.AI_ENABLED:
+        return None
+    try:
+        import anthropic
+        from anthropic import beta_tool
+    except ImportError:
+        log.warning("Paket `anthropic` belum terpasang — tanya-jawab AI tidak tersedia.")
+        return None
+    try:
+        client = anthropic.Anthropic(timeout=120.0, max_retries=1)
+        runner = client.beta.messages.tool_runner(
+            model=config.AI_MODEL,
+            max_tokens=16000,
+            max_iterations=8,
+            system=ASK_SYSTEM,
+            output_config={"effort": config.AI_EFFORT},
+            betas=["server-side-fallback-2026-07-01"],
+            fallbacks="default",
+            tools=[beta_tool(f) for f in tool_funcs],
+            messages=[{"role": "user", "content": question}],
+        )
+        final = runner.until_done()
+    except anthropic.AuthenticationError:
+        log.warning("ANTHROPIC_API_KEY tidak valid / belum diisi — tanya-jawab AI dilewati.")
+        return None
+    except anthropic.RateLimitError:
+        log.warning("Claude API kena rate limit.")
+        return None
+    except anthropic.APIStatusError as e:
+        log.warning(f"Claude API error {e.status_code}: {e.message}")
+        return None
+    except anthropic.APIConnectionError:
+        log.warning("Tidak bisa terhubung ke Claude API.")
+        return None
+    except Exception as e:
+        log.warning(f"Tanya-jawab AI gagal ({type(e).__name__}: {str(e)[:150]}).")
+        return None
+    if final.stop_reason == "refusal":
+        return None
+    text = "\n".join(b.text for b in final.content if b.type == "text").strip()
+    return text or None

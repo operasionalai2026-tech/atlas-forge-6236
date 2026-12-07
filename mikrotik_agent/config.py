@@ -83,6 +83,12 @@ for _item in _list("MIKROTIK_WAN_CAPACITY"):
 WAN_UTIL_PCT    = _int("MIKROTIK_WAN_UTIL_PCT", 90)
 CHECK_DEFAULT_ROUTE = _bool("MIKROTIK_CHECK_DEFAULT_ROUTE", True)
 
+# ── Pemakaian bandwidth per perangkat ──────────────────────────────────────
+TOP_INTERVAL_MIN = _int("MIKROTIK_TOP_INTERVAL", 5)   # sampel tabel koneksi tiap N menit (0 = mati)
+
+# ── Tanya-jawab lewat WhatsApp (server lokal untuk whatsapp/bot.js) ────────
+ASK_PORT = _int("MIKROTIK_ASK_PORT", 4002)            # 0 = mati
+
 # ── AI (Claude) ────────────────────────────────────────────────────────────
 AI_ENABLED  = _bool("MIKROTIK_AI", True)
 AI_MODEL    = _get("MIKROTIK_AI_MODEL", "claude-opus-5-5")

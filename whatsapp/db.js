@@ -49,4 +49,4 @@ async function pg(table, params) {
   return res.json();
 }
 
-module.exports = { pg };
+module.exports = { pg, get };
