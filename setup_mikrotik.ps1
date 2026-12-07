@@ -137,8 +137,12 @@ Write-Host ''
 Info 'API key Claude untuk analisis AI (buat di https://platform.claude.com > API Keys).'
 if ($oldKey) { Info 'API key lama sudah ada. Kosongkan (Enter) untuk tetap memakainya.' }
 else { Info 'Kosongkan (Enter) kalau belum punya: agent tetap kirim alert, hanya tanpa analisis AI.' }
-$sec = Read-Host 'Tempel API key (tidak terlihat saat diketik)' -AsSecureString
-$key = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)).Trim()
+while ($true) {
+    $sec = Read-Host 'Tempel API key (tidak terlihat saat diketik, Enter = lewati)' -AsSecureString
+    $key = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)).Trim()
+    if (-not $key -or $key.StartsWith('sk-ant-')) { break }
+    Write-Host '  Itu bukan API key Claude (harus diawali sk-ant-). Tempel ulang, atau tekan Enter untuk lewati.' -ForegroundColor Yellow
+}
 if (-not $key) { $key = $oldKey }
 
 $hapus = '^(MIKROTIK_HOST|MIKROTIK_USER|MIKROTIK_PASSWORD|MIKROTIK_WAN_CAPACITY|MIKROTIK_AI|ANTHROPIC_API_KEY)='
@@ -156,9 +160,19 @@ if (-not $adaWa) {
     Write-Host ''
     Info 'Notifikasi WhatsApp memakai Fonnte (daftar gratis di https://fonnte.com, sambungkan nomor WA,'
     Info 'lalu salin token dari menu Device). Kosongkan (Enter) untuk mengisi nanti.'
-    $fToken = (Read-Host 'Token Fonnte').Trim()
+    $fToken = ''
+    while ($true) {
+        $fToken = (Read-Host 'Tempel token Fonnte (Enter = isi nanti)').Trim()
+        if (-not $fToken -or ($fToken.Length -ge 10 -and $fToken -notmatch '\s')) { break }
+        Write-Host '  Itu bukan token. Token Fonnte berupa deretan huruf/angka acak dari menu Device di fonnte.com.' -ForegroundColor Yellow
+    }
     if ($fToken) {
-        $fTarget = (Read-Host 'Nomor WhatsApp penerima alert (contoh 6281234567890)').Trim()
+        while ($true) {
+            $fTarget = ((Read-Host 'Nomor WhatsApp penerima alert (contoh 081234567890)') -replace '[\s\-\+]', '')
+            if ($fTarget -match '^0') { $fTarget = '62' + $fTarget.Substring(1) }
+            if ($fTarget -match '^\d{9,15}$') { break }
+            Write-Host '  Nomor tidak valid. Ketik angka saja, contoh: 081234567890' -ForegroundColor Yellow
+        }
         $lines = @($lines | Where-Object { $_ -notmatch '^(FONNTE_TOKEN|FONNTE_TARGET)=' })
         $lines += "FONNTE_TOKEN=$fToken"
         $lines += "FONNTE_TARGET=$fTarget"
