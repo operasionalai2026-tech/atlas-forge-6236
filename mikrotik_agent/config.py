@@ -1,0 +1,104 @@
+"""Konfigurasi agent MikroTik — dibaca dari file `env` / `.env` (sama seperti bvr_sync)."""
+from __future__ import annotations
+import os
+from dotenv import load_dotenv
+
+_HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+load_dotenv(os.path.join(_HERE, "env"))
+load_dotenv(os.path.join(_HERE, ".env"), override=True)
+
+
+def _get(key: str, default: str | None = None) -> str | None:
+    val = os.getenv(key, default)
+    return val.strip() if isinstance(val, str) else val
+
+
+def _int(key: str, default: int) -> int:
+    try:
+        return int(_get(key) or default)
+    except (TypeError, ValueError):
+        return default
+
+
+def _float(key: str, default: float) -> float:
+    try:
+        return float(_get(key) or default)
+    except (TypeError, ValueError):
+        return default
+
+
+def _list(key: str, default: str = "") -> list[str]:
+    return [x.strip() for x in (_get(key, default) or "").split(",") if x.strip()]
+
+
+def _bool(key: str, default: bool) -> bool:
+    val = (_get(key) or "").lower()
+    if not val:
+        return default
+    return val in ("1", "true", "yes", "on", "ya")
+
+
+# ── Koneksi router ──────────────────────────────────────────────────────────
+HOST       = _get("MIKROTIK_HOST", "192.168.88.1")
+PORT       = _int("MIKROTIK_PORT", 8728)          # 8729 kalau pakai api-ssl
+USER       = _get("MIKROTIK_USER", "ai-monitor")
+PASSWORD   = _get("MIKROTIK_PASSWORD", "")
+USE_SSL    = _bool("MIKROTIK_SSL", False)          # True → api-ssl (port 8729)
+TIMEOUT    = _float("MIKROTIK_TIMEOUT", 10)
+LEGACY_LOGIN = _bool("MIKROTIK_LEGACY_LOGIN", False)  # RouterOS < 6.43
+ROUTER_NAME = _get("MIKROTIK_NAME", "")            # label di pesan; kosong = identity router
+
+# ── Jadwal ──────────────────────────────────────────────────────────────────
+INTERVAL_SEC    = _int("MIKROTIK_INTERVAL", 60)       # jeda antar polling (mode --loop)
+CONFIRM_POLLS   = _int("MIKROTIK_CONFIRM_POLLS", 2)   # masalah harus muncul N polling berturut2
+REMIND_MIN      = _int("MIKROTIK_REMIND_MIN", 60)     # ingatkan ulang tiap N menit kalau belum pulih
+REPORT_TIME     = _get("MIKROTIK_REPORT_TIME", "07:00")  # laporan harian di mode --loop; kosong = mati
+
+# ── Ping WAN (dijalankan DARI router) ──────────────────────────────────────
+PING_TARGETS    = _list("MIKROTIK_PING_TARGETS", "8.8.8.8,1.1.1.1")
+PING_COUNT      = _int("MIKROTIK_PING_COUNT", 4)
+PING_LOSS_PCT   = _int("MIKROTIK_PING_LOSS_PCT", 50)      # alert kalau loss >= N%
+PING_RTT_MS     = _int("MIKROTIK_PING_RTT_MS", 150)       # alert kalau rata2 RTT >= N ms
+
+# ── Ambang batas ───────────────────────────────────────────────────────────
+CPU_PCT         = _int("MIKROTIK_CPU_PCT", 85)
+MEM_FREE_PCT    = _int("MIKROTIK_MEM_FREE_PCT", 10)
+DISK_FREE_PCT   = _int("MIKROTIK_DISK_FREE_PCT", 5)
+TEMP_C          = _int("MIKROTIK_TEMP_C", 70)
+LOGIN_FAIL_MAX  = _int("MIKROTIK_LOGIN_FAIL_MAX", 5)      # login gagal per polling
+
+# Interface yang WAJIB up. Kosong = otomatis: interface yang pernah terlihat up.
+WATCH_INTERFACES = _list("MIKROTIK_WATCH_INTERFACES")
+# Interface yang diabaikan (mis. port kosong yang kadang dicolok).
+IGNORE_INTERFACES = _list("MIKROTIK_IGNORE_INTERFACES")
+# Interface WAN + kapasitas (Mbps) untuk alert utilisasi. Format: ether1:100,pppoe-out1:50
+WAN_CAPACITY = {}
+for _item in _list("MIKROTIK_WAN_CAPACITY"):
+    if ":" in _item:
+        _n, _c = _item.rsplit(":", 1)
+        try:
+            WAN_CAPACITY[_n.strip()] = float(_c)
+        except ValueError:
+            pass
+WAN_UTIL_PCT    = _int("MIKROTIK_WAN_UTIL_PCT", 90)
+CHECK_DEFAULT_ROUTE = _bool("MIKROTIK_CHECK_DEFAULT_ROUTE", True)
+
+# ── AI (Claude) ────────────────────────────────────────────────────────────
+AI_ENABLED  = _bool("MIKROTIK_AI", True)
+AI_MODEL    = _get("MIKROTIK_AI_MODEL", "claude-opus-5-5")
+AI_EFFORT   = _get("MIKROTIK_AI_EFFORT", "medium")   # low | medium | high
+
+# ── File ───────────────────────────────────────────────────────────────────
+LOG_DIR    = os.path.join(_HERE, "logs")
+STATE_FILE = _get("MIKROTIK_STATE_FILE", os.path.join(LOG_DIR, "mikrotik_state.json"))
+
+
+def validate() -> list[str]:
+    missing = []
+    if not HOST:
+        missing.append("MIKROTIK_HOST")
+    if not USER:
+        missing.append("MIKROTIK_USER")
+    if not PASSWORD:
+        missing.append("MIKROTIK_PASSWORD")
+    return missing

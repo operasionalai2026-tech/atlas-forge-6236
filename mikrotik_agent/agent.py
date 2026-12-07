@@ -1,0 +1,305 @@
+"""Orkestrasi: polling → evaluasi → state (baru/pulih/pengingat) → AI → WhatsApp."""
+from __future__ import annotations
+import json
+import logging
+import os
+import sys
+import time
+from datetime import datetime
+
+from . import ai, checks, config, routeros
+
+log = logging.getLogger("mikrotik_agent")
+
+SEV_ICON = {"kritis": "🔴", "peringatan": "🟠", "info": "🔵"}
+HISTORY_MAX = 300
+OUTBOX_MAX = 20
+
+
+# ── logging ─────────────────────────────────────────────────────────────────
+def setup_logging() -> None:
+    if log.handlers:
+        return
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
+        except Exception:
+            pass
+    os.makedirs(config.LOG_DIR, exist_ok=True)
+    fmt = logging.Formatter("%(asctime)s [%(levelname)-7s] %(message)s", datefmt="%H:%M:%S")
+    fh = logging.FileHandler(os.path.join(config.LOG_DIR, f"mikrotik_{datetime.now():%Y-%m-%d}.log"), encoding="utf-8")
+    fh.setFormatter(fmt)
+    ch = logging.StreamHandler()
+    ch.setFormatter(fmt)
+    log.setLevel(logging.INFO)
+    log.addHandler(fh)
+    log.addHandler(ch)
+    log.propagate = False
+
+
+# ── state ───────────────────────────────────────────────────────────────────
+def load_state() -> dict:
+    try:
+        with open(config.STATE_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+    except (json.JSONDecodeError, OSError) as e:
+        log.warning(f"State rusak ({e}) — mulai dari awal.")
+        return {}
+
+
+def save_state(state: dict) -> None:
+    os.makedirs(os.path.dirname(config.STATE_FILE) or ".", exist_ok=True)
+    tmp = config.STATE_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False, indent=1, default=str)
+    os.replace(tmp, config.STATE_FILE)
+
+
+# ── kirim WhatsApp (pakai jalur notifikasi yang sudah ada di bvr_sync) ──────
+def _send(message: str, dry_run: bool) -> bool:
+    if dry_run:
+        print("\n" + "─" * 60 + "\n" + message + "\n" + "─" * 60)
+        return True
+    try:
+        from bvr_sync.notifier import send_whatsapp
+    except Exception as e:
+        log.warning(f"Modul notifikasi tidak bisa dimuat ({e}) — pesan hanya dicatat di log.")
+        log.info(message)
+        return False
+    return send_whatsapp(message)
+
+
+def deliver(state: dict, message: str | None, dry_run: bool) -> None:
+    """Kirim pesan; kalau gagal (mis. internet putus) simpan di outbox & coba lagi nanti."""
+    outbox = state.setdefault("outbox", [])
+    while outbox:
+        if not _send(outbox[0], dry_run):
+            break
+        outbox.pop(0)
+    if not message:
+        return
+    if outbox or not _send(message, dry_run):
+        stamp = datetime.now().strftime("%d/%m %H:%M")
+        outbox.append(f"(tertunda, dibuat {stamp})\n{message}")
+        del outbox[:-OUTBOX_MAX]
+        log.warning(f"Pesan belum terkirim — disimpan di antrean ({len(outbox)}).")
+
+
+# ── helpers ─────────────────────────────────────────────────────────────────
+def router_label(snap: dict) -> str:
+    return config.ROUTER_NAME or snap.get("identity") or config.HOST
+
+
+def _dur(sec: float) -> str:
+    sec = int(sec)
+    if sec < 3600:
+        return f"{max(1, sec // 60)} menit"
+    h, m = divmod(sec // 60, 60)
+    return f"{h} jam {m} menit" if h < 24 else f"{h // 24} hari {h % 24} jam"
+
+
+def take_snapshot() -> dict:
+    try:
+        api = routeros.connect()
+    except Exception as e:
+        return {"ts": time.time(), "time": datetime.now().isoformat(timespec="seconds"),
+                "errors": {}, "unreachable": f"{type(e).__name__}: {e}"[:200]}
+    try:
+        return routeros.collect(api)
+    finally:
+        try:
+            api.close()
+        except Exception:
+            pass
+
+
+def _accumulate_daily(state: dict, snap: dict, metrics: dict) -> None:
+    d = state.setdefault("daily", {"since": snap["ts"], "samples": 0, "cpu_sum": 0.0, "cpu_max": 0.0,
+                                   "rtt_sum": 0.0, "rtt_n": 0, "loss_max": 0.0, "bytes": {},
+                                   "unreachable_polls": 0})
+    d["samples"] += 1
+    if snap.get("unreachable"):
+        d["unreachable_polls"] += 1
+        return
+    cpu = (snap.get("resource") or {}).get("cpu_load")
+    if cpu is not None:
+        d["cpu_sum"] += cpu
+        d["cpu_max"] = max(d["cpu_max"], cpu)
+    for p in (snap.get("ping") or {}).values():
+        if p.get("avg_ms") is not None:
+            d["rtt_sum"] += p["avg_ms"]
+            d["rtt_n"] += 1
+        d["loss_max"] = max(d["loss_max"], p.get("loss_pct") or 0)
+    dt = metrics.get("dt") or 0
+    for name, r in metrics.get("rates", {}).items():
+        b = d["bytes"].setdefault(name, [0, 0])
+        b[0] += r["rx_bps"] * dt / 8
+        b[1] += r["tx_bps"] * dt / 8
+
+
+# ── satu siklus polling ─────────────────────────────────────────────────────
+def poll(state: dict, dry_run: bool = False, snap: dict | None = None) -> dict:
+    snap = snap if snap is not None else take_snapshot()
+    now = snap["ts"]
+    issues, metrics = checks.evaluate(snap, state)
+    label = router_label(snap)
+    if snap.get("identity"):
+        state["identity"] = snap["identity"]
+
+    events = {k: v for k, v in issues.items() if v["event"]}
+    current = {k: v for k, v in issues.items() if not v["event"]}
+
+    pending = state.setdefault("pending", {})
+    active = state.setdefault("active", {})
+    history = state.setdefault("history", [])
+
+    # hitung kemunculan berturut-turut (anti false alarm sesaat)
+    for k in list(pending):
+        if k not in current:
+            del pending[k]
+    new: dict = {}
+    for k, v in current.items():
+        p = pending.setdefault(k, {"count": 0, "first": now})
+        p["count"] += 1
+        if k in active:
+            active[k]["msg"] = v["msg"]  # perbarui angka terbaru
+        elif p["count"] >= config.CONFIRM_POLLS:
+            active[k] = {**v, "since": p["first"], "last_notified": now}
+            new[k] = v
+
+    # pulih: aktif tapi tidak terdeteksi lagi. Saat router tak terjangkau,
+    # masalah lain tidak bisa dicek → jangan dianggap pulih.
+    recovered = {}
+    for k in list(active):
+        if k in current:
+            continue
+        if snap.get("unreachable") and k != "router_unreachable":
+            continue
+        a = active.pop(k)
+        recovered[k] = a
+        history.append({"key": k, "severity": a["severity"], "msg": a["msg"],
+                        "start": datetime.fromtimestamp(a["since"]).isoformat(timespec="minutes"),
+                        "end": datetime.fromtimestamp(now).isoformat(timespec="minutes"),
+                        "duration_min": round((now - a["since"]) / 60)})
+    for k, v in events.items():
+        history.append({"key": k, "severity": v["severity"], "msg": v["msg"],
+                        "start": datetime.fromtimestamp(now).isoformat(timespec="minutes"),
+                        "end": None, "duration_min": 0})
+    del history[:-HISTORY_MAX]
+
+    reminders = {}
+    for k, a in active.items():
+        if k not in new and now - a.get("last_notified", now) >= config.REMIND_MIN * 60:
+            a["last_notified"] = now
+            reminders[k] = a
+
+    # ── susun pesan ──
+    parts = []
+    alerts = {**new, **events}
+    if alerts:
+        lines = [f"🚨 *Gangguan jaringan — {label}*"]
+        lines += [f"{SEV_ICON.get(v['severity'], '•')} {v['msg']}" for v in alerts.values()]
+        skip_ai = "internet_down" in active or "router_unreachable" in active
+        analysis = None if skip_ai else ai.diagnose(alerts, active, snap, metrics, history)
+        if analysis:
+            lines += ["", "🤖 *Analisis AI:*", analysis]
+        parts.append("\n".join(lines))
+    if recovered:
+        lines = [f"✅ *Pulih — {label}*"]
+        lines += [f"• {a['msg']} (berlangsung {_dur(now - a['since'])})" for a in recovered.values()]
+        parts.append("\n".join(lines))
+    if reminders:
+        lines = [f"⏰ *Masih bermasalah — {label}*"]
+        lines += [f"{SEV_ICON.get(a['severity'], '•')} {a['msg']} (sejak {_dur(now - a['since'])} lalu)"
+                  for a in reminders.values()]
+        parts.append("\n".join(lines))
+
+    message = "\n\n".join(parts) if parts else None
+    deliver(state, message, dry_run)
+    _accumulate_daily(state, snap, metrics)
+
+    status = "OK" if not active else f"{len(active)} masalah aktif"
+    log.info(f"[{label}] polling selesai — {status}; baru={len(new)} event={len(events)} "
+             f"pulih={len(recovered)} pengingat={len(reminders)}")
+    return {"issues": issues, "new": new, "events": events, "recovered": recovered,
+            "reminders": reminders, "message": message, "metrics": metrics}
+
+
+# ── laporan harian ──────────────────────────────────────────────────────────
+def report(state: dict, dry_run: bool = False) -> str:
+    snap = take_snapshot()
+    now = snap["ts"]
+    d = state.get("daily") or {}
+    since = d.get("since", now)
+    res = snap.get("resource") or {}
+    label = router_label(snap)
+    window_start = datetime.fromtimestamp(since).isoformat(timespec="minutes")
+    incidents = [h for h in state.get("history", []) if h["start"] >= window_start]
+    top_if = sorted(((n, b[0] + b[1], b) for n, b in d.get("bytes", {}).items()),
+                    key=lambda x: -x[1])[:5]
+
+    summary = {
+        "router": label,
+        "periode": f"{window_start} s/d {datetime.fromtimestamp(now).isoformat(timespec='minutes')}",
+        "routeros": res.get("version"), "board": res.get("board"), "uptime": res.get("uptime"),
+        "jumlah_polling": d.get("samples", 0),
+        "polling_router_tak_terjangkau": d.get("unreachable_polls", 0),
+        "cpu_rata2": round(d["cpu_sum"] / max(1, d["samples"] - d.get("unreachable_polls", 0)), 1) if d.get("samples") else None,
+        "cpu_maks": d.get("cpu_max"),
+        "ping_rata2_ms": round(d["rtt_sum"] / d["rtt_n"], 1) if d.get("rtt_n") else None,
+        "ping_loss_maks_pct": d.get("loss_max"),
+        "trafik_teratas_GB": {n: {"download": round(b[0] / 1e9, 2), "upload": round(b[1] / 1e9, 2)} for n, _, b in top_if},
+        "dhcp_clients": snap.get("dhcp"),
+        "insiden": incidents,
+        "masalah_masih_aktif": [a["msg"] for a in state.get("active", {}).values()],
+    }
+
+    lines = [f"📊 *Laporan harian jaringan — {label}*",
+             f"Periode: {summary['periode'].replace('T', ' ')}"]
+    if res:
+        lines.append(f"RouterOS {res.get('version')} · uptime {res.get('uptime')}")
+    if summary["cpu_rata2"] is not None:
+        lines.append(f"CPU rata2 {summary['cpu_rata2']}% (maks {summary['cpu_maks']:.0f}%)")
+    if summary["ping_rata2_ms"] is not None:
+        lines.append(f"Ping rata2 {summary['ping_rata2_ms']} ms (loss maks {summary['ping_loss_maks_pct']:.0f}%)")
+    for n, info in summary["trafik_teratas_GB"].items():
+        lines.append(f"• {n}: ↓{info['download']} GB ↑{info['upload']} GB")
+    lines.append(f"Insiden: {len(incidents)} · masih aktif: {len(summary['masalah_masih_aktif'])}")
+    narrative = ai.daily_report(summary)
+    if narrative:
+        lines += ["", "🤖 *Ringkasan AI:*", narrative]
+    message = "\n".join(lines)
+    deliver(state, message, dry_run)
+
+    state.pop("daily", None)  # mulai periode baru
+    state["last_report_date"] = datetime.now().strftime("%Y-%m-%d")
+    return message
+
+
+def _report_due(state: dict) -> bool:
+    if not config.REPORT_TIME:
+        return False
+    now = datetime.now()
+    try:
+        hh, mm = (int(x) for x in config.REPORT_TIME.split(":"))
+    except ValueError:
+        return False
+    return (now.hour, now.minute) >= (hh, mm) and state.get("last_report_date") != now.strftime("%Y-%m-%d")
+
+
+def run_loop(dry_run: bool = False) -> None:
+    log.info(f"Agent MikroTik mulai — router {config.HOST}:{config.PORT}, interval {config.INTERVAL_SEC} dtk.")
+    while True:
+        started = time.time()
+        state = load_state()
+        try:
+            poll(state, dry_run)
+            if _report_due(state):
+                report(state, dry_run)
+        except Exception:
+            log.exception("Error tak terduga di siklus polling (lanjut ke siklus berikutnya).")
+        finally:
+            save_state(state)
+        time.sleep(max(5, config.INTERVAL_SEC - (time.time() - started)))

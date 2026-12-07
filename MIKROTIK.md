@@ -1,0 +1,180 @@
+# Agent AI Pemantau Jaringan MikroTik
+
+Agent ini memantau router MikroTik (RouterOS v6 dan v7) **24 jam**. Kalau ada gangguan, ia mengirim
+**WhatsApp** berisi alert dan **analisis AI (Claude)**: apa yang terjadi, kemungkinan penyebabnya,
+dan langkah pengecekan. Setiap pagi ia juga mengirim **laporan harian**.
+
+```
+PC kantor (satu LAN dengan router)
+  python -m mikrotik_agent --loop
+     │  tiap 60 dtk, RouterOS API (read-only, port 8728)
+     ▼
+  MikroTik ──► snapshot: CPU/RAM/suhu, interface, ping WAN, netwatch, default route, log login
+     │
+     ▼  aturan + konfirmasi 2x polling (anti alarm palsu)
+  masalah BARU ──► Claude menganalisis ──► WhatsApp (daemon lokal → fallback Fonnte)
+  masalah PULIH ──► "✅ Pulih (berlangsung X menit)"
+  belum pulih  ──► pengingat tiap 60 menit
+  jam 07:00    ──► laporan harian + ringkasan AI
+```
+
+> Agent **tidak pernah mengubah konfigurasi router**. Semua perintahnya hanya `print` dan `ping`,
+> dan user router yang dipakai sebaiknya user read-only (lihat langkah 1).
+
+## Yang dipantau
+
+| Cek | Kapan alert | Level |
+|-----|-------------|-------|
+| Router tak terjangkau lewat API | koneksi gagal | 🔴 kritis |
+| Internet putus | semua target ping (dari router) 100% loss | 🔴 kritis |
+| Interface down | interface yang sebelumnya up kini mati (WAN/`WATCH_INTERFACES` = kritis) | 🔴/🟠 |
+| Default route hilang | tidak ada route 0.0.0.0/0 yang aktif | 🔴 kritis |
+| Failover | jalur utama (distance terkecil) mati, trafik lewat jalur cadangan | 🟠 |
+| Packet loss / latensi | loss ≥ 50% atau RTT ≥ 150 ms ke target ping | 🟠 |
+| Bandwidth WAN penuh | utilisasi ≥ 90% dari kapasitas di `MIKROTIK_WAN_CAPACITY` | 🟠 |
+| CPU / RAM / storage | CPU ≥ 85%, RAM sisa ≤ 10%, storage sisa ≤ 5% | 🟠 |
+| Suhu | sensor suhu ≥ 70°C | 🟠 |
+| Netwatch | host di `/tool netwatch` berstatus down | 🟠 |
+| Brute force login | ≥ 5 login gagal sejak polling terakhir (beserta IP penyerang) | 🔵 event |
+| Reboot | uptime router turun | 🔵 event |
+
+Semua ambang bisa diubah di file `env`.
+
+Saat internet putus, WhatsApp tentu tidak bisa terkirim. Karena itu pesan disimpan di **antrean**
+dan otomatis dikirim begitu internet kembali, bersama pesan "✅ Pulih" dan durasi gangguannya.
+
+---
+
+## 1. Siapkan router (sekali saja)
+
+Buka **Winbox → New Terminal**, lalu jalankan baris di bawah. Ganti `192.168.88.10` dengan IP PC yang
+menjalankan agent dan `192.168.88.0/24` dengan subnet LAN Anda.
+
+```
+# Aktifkan API, hanya boleh diakses dari LAN (JANGAN buka port 8728 ke internet)
+/ip service set api disabled=no address=192.168.88.0/24
+
+# Grup read-only: read = lihat data, api = login via API, test = boleh /ping
+/user group add name=monitor policy=read,api,test
+
+# User khusus agent. Gunakan password yang kuat; login hanya diizinkan dari IP PC monitor
+/user add name=ai-monitor group=monitor password=GANTI_PASSWORD_KUAT address=192.168.88.10/32
+```
+
+Opsional, untuk memantau perangkat penting seperti server, printer, CCTV atau AP:
+
+```
+/tool netwatch add host=192.168.88.20 interval=30s comment="Server kasir"
+/tool netwatch add host=192.168.88.30 interval=30s comment="AP lantai 2"
+```
+
+Kalau ingin lebih aman, pakai `api-ssl` (port 8729): `/ip service set api-ssl disabled=no address=...`
+(router harus punya sertifikat), lalu set `MIKROTIK_SSL=1` dan `MIKROTIK_PORT=8729`.
+
+## 2. Isi file `env`
+
+Tambahkan baris berikut ke file `env` yang sudah ada (file ini tidak ikut ter-commit):
+
+```
+# ── MikroTik ──
+MIKROTIK_HOST=192.168.88.1
+MIKROTIK_USER=ai-monitor
+MIKROTIK_PASSWORD=GANTI_PASSWORD_KUAT
+# MIKROTIK_NAME=Router Kantor            # label di pesan (default: identity router)
+
+# Interface WAN + kapasitas paket ISP (Mbps), untuk alert bandwidth penuh
+MIKROTIK_WAN_CAPACITY=ether1:100
+# Interface yang WAJIB selalu up (kosong = otomatis: yang pernah terlihat up)
+# MIKROTIK_WATCH_INTERFACES=ether1,ether2
+# Abaikan port yang memang sering dicabut
+# MIKROTIK_IGNORE_INTERFACES=ether5
+
+# ── AI (Claude) ──
+ANTHROPIC_API_KEY=sk-ant-...             # dari platform.claude.com → API Keys
+# MIKROTIK_AI=0                          # matikan analisis AI (alert tetap jalan)
+```
+
+WhatsApp memakai konfigurasi yang **sudah ada** (`WA_GROUP_ID` untuk daemon lokal `whatsapp/bot.js`,
+atau `FONNTE_TOKEN` + `FONNTE_TARGET`).
+
+<details>
+<summary>Semua pengaturan (opsional) dan nilai default-nya</summary>
+
+| Variabel | Default | Keterangan |
+|----------|---------|------------|
+| `MIKROTIK_PORT` | `8728` | `8729` untuk api-ssl |
+| `MIKROTIK_SSL` | `0` | `1` = pakai api-ssl |
+| `MIKROTIK_LEGACY_LOGIN` | `0` | `1` untuk RouterOS lebih lama dari 6.43 |
+| `MIKROTIK_TIMEOUT` | `10` | detik |
+| `MIKROTIK_INTERVAL` | `60` | jeda polling (detik) |
+| `MIKROTIK_CONFIRM_POLLS` | `2` | masalah harus muncul N polling berturut-turut sebelum alert |
+| `MIKROTIK_REMIND_MIN` | `60` | pengingat jika belum pulih (menit) |
+| `MIKROTIK_REPORT_TIME` | `07:00` | jam laporan harian (kosongkan untuk mematikan) |
+| `MIKROTIK_PING_TARGETS` | `8.8.8.8,1.1.1.1` | target ping dari router |
+| `MIKROTIK_PING_COUNT` | `4` | |
+| `MIKROTIK_PING_LOSS_PCT` | `50` | |
+| `MIKROTIK_PING_RTT_MS` | `150` | |
+| `MIKROTIK_CPU_PCT` | `85` | |
+| `MIKROTIK_MEM_FREE_PCT` | `10` | |
+| `MIKROTIK_DISK_FREE_PCT` | `5` | |
+| `MIKROTIK_TEMP_C` | `70` | |
+| `MIKROTIK_LOGIN_FAIL_MAX` | `5` | login gagal per polling |
+| `MIKROTIK_WAN_UTIL_PCT` | `90` | |
+| `MIKROTIK_CHECK_DEFAULT_ROUTE` | `1` | |
+| `MIKROTIK_AI_MODEL` | `claude-opus-5-5` | bisa diganti `claude-sonnet-5-5` agar lebih hemat |
+| `MIKROTIK_AI_EFFORT` | `medium` | `low` / `medium` / `high` |
+| `MIKROTIK_STATE_FILE` | `logs/mikrotik_state.json` | baseline dan riwayat insiden |
+
+</details>
+
+## 3. Install dan uji
+
+```powershell
+cd C:\Users\user\Documents\BVR-DB
+pip install -r requirements.txt
+
+# Cek koneksi: tampilkan snapshot router + masalah yang terdeteksi (tidak kirim WA)
+python -m mikrotik_agent --test
+
+# Satu kali polling, pesan dicetak ke layar (bukan WA)
+python -m mikrotik_agent --once --dry-run
+
+# Coba laporan harian (dikirim ke WA)
+python -m mikrotik_agent --report
+```
+
+Kalau `--test` gagal:
+- `Connection refused` / `timed out`: service API belum aktif, IP salah, atau `address=` di `/ip service` tidak mencakup IP PC.
+- `invalid user name or password`: cek user/password, dan `address=` di `/user` harus cocok dengan IP PC.
+- `ping: ... not enough permissions`: grup user belum punya policy `test`.
+
+## 4. Jalankan otomatis 24 jam (Windows)
+
+Buka **Task Scheduler → Create Task**:
+- **General**: centang *Run whether user is logged on or not*
+- **Triggers**: *At startup*
+- **Actions**: Start a program → `C:\Users\user\Documents\BVR-DB\run_mikrotik.bat`
+- **Settings**: hilangkan centang *Stop the task if it runs longer than…*
+
+`run_mikrotik.bat` menjalankan `--loop` dan otomatis restart kalau proses berhenti. Log tersimpan di
+`logs/mikrotik_YYYY-MM-DD.log`.
+
+Perintah lain:
+
+```powershell
+python -m mikrotik_agent --reset     # hapus baseline/riwayat, mis. setelah ganti topologi
+```
+
+## Biaya AI
+
+Claude **hanya dipanggil saat ada masalah baru** dan sekali sehari untuk laporan, bukan di setiap
+polling. Pada kondisi jaringan normal biasanya hanya 1–5 panggilan per hari. Kalau ingin lebih hemat,
+set `MIKROTIK_AI_MODEL=claude-sonnet-5-5`, atau `MIKROTIK_AI=0` untuk memakai alert saja tanpa AI.
+
+## Tes
+
+```powershell
+python -m pytest tests/test_mikrotik_agent.py -q
+```
+
+Tes memakai router tiruan, jadi tidak memerlukan router asli, API key, atau WhatsApp.
