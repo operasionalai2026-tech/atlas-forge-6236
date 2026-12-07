@@ -29,6 +29,7 @@ PC kantor (satu LAN dengan router)
    disalin otomatis, termasuk password acak untuk user `ai-monitor`.
 4. Selesai. Agent langsung berjalan dan otomatis aktif setiap kali komputer menyala.
    Cek kondisinya kapan saja dengan **`STATUS_MIKROTIK.bat`**.
+   Untuk mengganti nomor WhatsApp penerima, klik dua kali **`GANTI_NOMOR_WA.bat`**.
 
 Installer mengerjakan langkah 1–4 di bawah secara otomatis. Bagian berikut hanya perlu dibaca
 kalau ingin memasang secara manual atau mengubah pengaturan.
