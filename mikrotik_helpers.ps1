@@ -59,3 +59,24 @@ function Daftar-Jadwal($nama, $bat) {
         -Settings $settings -Force -ErrorAction Stop | Out-Null
     Start-ScheduledTask -TaskName $nama -ErrorAction Stop
 }
+
+function Tanya($pesan, $default) {
+    $jawab = Read-Host "$pesan [$default] (Enter = setuju)"
+    if ([string]::IsNullOrWhiteSpace($jawab)) { return $default }
+    $jawab = $jawab.Trim()
+    if ($jawab -match '^(y|yes|ya|iya|ok|oke|betul|benar|setuju)$') { return $default }
+    return $jawab
+}
+function TanyaIP($pesan, $default) {
+    while ($true) {
+        $ip = Tanya $pesan $default
+        if ("$ip" -match '^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$') { return $ip }
+        Peringatan "  '$ip' bukan alamat IP. Contoh yang benar: 192.168.3.10  (atau tekan Enter saja)"
+    }
+}
+function Acak($panjang, $huruf) {
+    $chars = $huruf.ToCharArray()
+    $bytes = New-Object byte[] $panjang
+    [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    return -join ($bytes | ForEach-Object { $chars[$_ % $chars.Length] })
+}

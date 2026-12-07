@@ -26,6 +26,7 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--loop", action="store_true", help="polling terus-menerus")
     mode.add_argument("--report", action="store_true", help="kirim laporan harian sekarang")
     mode.add_argument("--ask", metavar="PERTANYAAN", help="tanya kondisi jaringan (AI bila ada API key)")
+    mode.add_argument("--bw-test", action="store_true", help="uji user router untuk atur bandwidth")
     mode.add_argument("--reset", action="store_true", help="hapus state (baseline interface, riwayat)")
     ap.add_argument("--dry-run", action="store_true", help="cetak pesan ke layar, jangan kirim WhatsApp")
     args = ap.parse_args(argv)
@@ -54,8 +55,14 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.ask is not None:
         from . import ask
-        print(ask.answer(args.ask))
+        print(ask.answer(args.ask) or "(tidak ada balasan — bukan perintah yang dikenal)")
         return 0
+
+    if args.bw_test:
+        from . import bandwidth
+        ok, msg = bandwidth.self_test()
+        print(("OK  " if ok else "GAGAL: ") + msg)
+        return 0 if ok else 1
 
     if args.loop:
         try:

@@ -52,18 +52,18 @@ function senderIds(key) {
     .map((j) => String(j).split('@')[0].split(':')[0]);
 }
 
-async function askNetwork(question, from) {
+async function askNetwork(question, fromIds, channel) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 180000);
   try {
     const res = await fetch(ASK_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question, from }),
+      body: JSON.stringify({ question, from_ids: fromIds, channel }),
       signal: ctrl.signal,
     });
     const data = await res.json();
-    return data.answer || '⚠️ Agent MikroTik tidak memberi jawaban.';
+    return typeof data.answer === 'string' ? data.answer : '';  // '' = sengaja tidak dibalas
   } catch (e) {
     return '⚠️ Agent MikroTik tidak bisa dihubungi. Pastikan agent berjalan di PC (cek STATUS_MIKROTIK.bat).';
   } finally {
@@ -71,13 +71,14 @@ async function askNetwork(question, from) {
   }
 }
 
-async function replyNetwork(m, question) {
+async function replyNetwork(m, question, channel) {
   // kalau jawabannya lama (AI sedang mengecek router), kirim tanda sedang diproses
   const waiting = setTimeout(() => {
     sock.sendMessage(m.key.remoteJid, { text: '⏳ Sebentar, saya cek router...' }, { quoted: m }).catch(() => {});
-  }, 4000);
-  const answer = await askNetwork(question, senderIds(m.key)[0]);
+  }, 6000);
+  const answer = await askNetwork(question, senderIds(m.key), channel);
   clearTimeout(waiting);
+  if (!answer) return; // bukan perintah yang dikenal → diam
   await sock.sendMessage(m.key.remoteJid, { text: answer }, { quoted: m });
 }
 
@@ -165,8 +166,9 @@ async function startSock() {
             console.log(`[jaringan] chat dari ${ids.join(' / ')} diabaikan — tambahkan ke MIKROTIK_WA_ALLOWED di file env bila perlu.`);
             continue;
           }
-          console.log(`[jaringan] dari ${ids[0]}: "${text}"`);
-          await replyNetwork(m, text);
+          const shown = /^\s*#\s*bw\b/i.test(text) ? '#bw ***' : text; // jangan tampilkan PIN di log
+          console.log(`[jaringan] dari ${ids[0]}: "${shown}"`);
+          await replyNetwork(m, text, 'dm');
           continue;
         }
 
@@ -181,7 +183,7 @@ async function startSock() {
             await sock.sendMessage(m.key.remoteJid, { text: '🚫 Info jaringan tidak diizinkan untuk grup ini.' }, { quoted: m });
             continue;
           }
-          await replyNetwork(m, question.replace(NET_PREFIX, '') || 'status');
+          await replyNetwork(m, question.replace(NET_PREFIX, '') || 'status', 'group');
           continue;
         }
 

@@ -77,6 +77,37 @@ bot menjelaskan bahwa ia tidak bisa melakukannya dan memberikan perintah untuk d
 Catatan tentang angka kuota per perangkat: angka ini adalah **perkiraan**. Koneksi yang sangat singkat
 (lebih pendek dari jeda pengambilan sampel) tidak terhitung, jadi total sebenarnya bisa sedikit lebih besar.
 
+## Atur batas bandwidth lewat WhatsApp (perintah `#bw`)
+
+Aktifkan dengan klik dua kali **`PASANG_ATUR_BANDWIDTH.bat`**. Bot WhatsApp harus sudah terpasang lebih dulu.
+
+Kirim lewat **chat pribadi** ke nomor bot:
+
+| Perintah | Arti |
+|----------|------|
+| `#bw PIN batas 192.168.3.25 2M/5M` | Batasi upload 2 Mbps, download 5 Mbps |
+| `#bw PIN batas 192.168.3.25 5M` | Upload dan download sama-sama 5 Mbps |
+| `#bw PIN hapus 192.168.3.25` | Hapus batas |
+| `#bw PIN daftar` | Lihat semua batas buatan bot |
+
+Bot membalas ringkasan perubahan beserta kode acak. Perubahan **baru dijalankan** setelah Anda membalas
+`ya KODE` dalam 2 menit. Balas `batal` untuk membatalkan.
+
+**Pengaman yang dipasang:**
+1. **Format khusus.** Pesan yang tidak diawali `#bw` tidak pernah dianggap perintah. Pesan lain yang tidak dikenal juga tidak dibalas sama sekali.
+2. **PIN 6 digit.** Kalau PIN salah 3 kali, fitur terkunci selama 30 menit.
+3. **Konfirmasi kode acak.** Membalas "ya" saja tidak cukup, dan kodenya kedaluwarsa setelah 2 menit.
+4. **Hanya nomor yang diizinkan**, dan hanya lewat chat pribadi. Perintah dari grup selalu ditolak.
+5. **Hanya IP di jaringan LAN.** IP router sendiri dan IP publik ditolak. Kecepatan harus antara 64k dan 1000M.
+6. **Hanya queue buatan bot** (comment `dibuat-bot-wa`) yang boleh diubah. Queue manual Anda tidak disentuh, dan bot menolak membuat batas untuk IP yang sudah punya queue manual.
+7. **User router terpisah** (`bw-control`: read, write, api) yang hanya bisa login dari komputer monitor. User ini tidak bisa reboot, mengubah user, atau melihat password.
+8. **Tercatat.** Semua permintaan dan perubahan masuk ke `logs/bandwidth_audit.log`. PIN tidak ikut dicatat.
+
+Kalau **FastTrack** aktif di router, sebagian trafik akan melewati batas. Installer akan memberi tahu kalau ini terjadi.
+Untuk mematikannya: `/ip firewall filter disable [find action=fasttrack-connection]` (beban CPU router akan naik).
+
+Untuk mematikan fitur ini: isi `MIKROTIK_BW_ENABLED=0` di file `env`, lalu jalankan `/user disable bw-control` di Winbox.
+
 ## 1. Siapkan router (sekali saja)
 
 Buka **Winbox → New Terminal**, lalu jalankan baris di bawah. Ganti `192.168.88.10` dengan IP PC yang

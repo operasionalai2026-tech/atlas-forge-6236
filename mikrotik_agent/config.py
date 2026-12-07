@@ -89,6 +89,23 @@ TOP_INTERVAL_MIN = _int("MIKROTIK_TOP_INTERVAL", 5)   # sampel tabel koneksi tia
 # ── Tanya-jawab lewat WhatsApp (server lokal untuk whatsapp/bot.js) ────────
 ASK_PORT = _int("MIKROTIK_ASK_PORT", 4002)            # 0 = mati
 
+# ── Pengatur bandwidth lewat WhatsApp (perintah #bw) ───────────────────────
+# Mati kalau BW_ENABLED=0 atau PIN/kredensial kosong. Pakai user router TERPISAH
+# (grup bw-control: read,write,api) yang hanya boleh login dari PC monitor.
+BW_ENABLED  = _bool("MIKROTIK_BW_ENABLED", False)
+BW_USER     = _get("MIKROTIK_BW_USER", "bw-control")
+BW_PASSWORD = _get("MIKROTIK_BW_PASSWORD", "")
+BW_PIN      = _get("MIKROTIK_BW_PIN", "")
+# nomor yang boleh mengatur bandwidth (default: sama dgn penerima alert)
+BW_ALLOWED  = [n.replace("+", "").replace("-", "").replace(" ", "")
+               for n in (_list("MIKROTIK_BW_ALLOWED") or _list("MIKROTIK_WA_ALLOWED") or _list("FONNTE_TARGET"))]
+BW_ALLOWED  = ["62" + n[1:] if n.startswith("0") else n for n in BW_ALLOWED]
+BW_MIN_KBPS = _int("MIKROTIK_BW_MIN_KBPS", 64)         # batas terendah yang boleh diset
+BW_MAX_MBPS = _int("MIKROTIK_BW_MAX_MBPS", 1000)       # batas tertinggi yang boleh diset
+BW_CONFIRM_SEC = _int("MIKROTIK_BW_CONFIRM_SEC", 120)   # waktu untuk membalas kode konfirmasi
+BW_MAX_PIN_FAIL = _int("MIKROTIK_BW_MAX_PIN_FAIL", 3)   # PIN salah N kali → fitur terkunci
+BW_LOCK_MIN = _int("MIKROTIK_BW_LOCK_MIN", 30)
+
 # ── AI (Claude) ────────────────────────────────────────────────────────────
 AI_ENABLED  = _bool("MIKROTIK_AI", True)
 AI_MODEL    = _get("MIKROTIK_AI_MODEL", "claude-opus-5-5")

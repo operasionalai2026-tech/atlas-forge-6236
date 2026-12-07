@@ -14,7 +14,7 @@ import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import agent, ai, checks, config, routeros
+from . import agent, ai, bandwidth, checks, config, routeros
 
 log = logging.getLogger("mikrotik_agent")
 _LOCK = threading.Lock()  # satu pertanyaan sekaligus (hemat beban router & biaya AI)
@@ -132,44 +132,46 @@ def _safe(fn):
 
 # ── jawaban tanpa AI ────────────────────────────────────────────────────────
 HELP = """🤖 *Asisten jaringan MikroTik*
-Perintah yang bisa dipakai:
+Ketik persis salah satu perintah ini:
 • *status* — kondisi router & internet
 • *top* — perangkat paling boros bandwidth sekarang
 • *kuota* — perkiraan pemakaian per perangkat hari ini
 • *ping <alamat>* — contoh: ping google.com
-• *cari <nama>* — cari perangkat, contoh: cari kasir"""
+• *cari <nama>* — cari perangkat, contoh: cari kasir
+• *#bw* — atur batas bandwidth (butuh PIN, ketik #bw untuk format)
+Pesan lain tidak dibalas."""
 
 
 def basic_answer(question: str) -> str:
     q = (question or "").strip().lower()
     label = config.ROUTER_NAME or agent.load_state().get("identity") or config.HOST
     try:
-        if re.search(r"\b(top|boros|bandwidth|pemakai|lemot|lambat)\b", q):
+        if q in ("top", "boros"):
             rows = agent.measure_top(5, 10)
             if not rows:
                 return "Tidak ada trafik internet dari perangkat LAN saat ini (atau data koneksi tidak terbaca)."
             return "📊 *Pemakai bandwidth terbesar (5 detik terakhir):*\n" + "\n".join(agent.format_top(rows))
-        if re.search(r"\b(kuota|hari ini|harian)\b", q):
+        if q == "kuota":
             data = json.loads(pemakaian_hari_ini())
             if isinstance(data, str):
                 return data
             return "📦 *Perkiraan pemakaian hari ini:*\n" + "\n".join(
                 f"{i}. {d['perangkat']}: ↓{d['download']} ↑{d['upload']}" for i, d in enumerate(data[:10], 1))
-        m = re.match(r"^ping\s+(\S+)", q)
+        m = re.fullmatch(r"ping\s+(\S+)", q)
         if m:
             r = json.loads(ping(m.group(1)))
             if isinstance(r, str):
                 return r
             return (f"🏓 Ping {m.group(1)} dari router: {r['received']}/{r['sent']} balas, "
                     f"loss {r['loss_pct']:.0f}%, rata-rata {r['avg_ms'] if r['avg_ms'] is not None else '-'} ms")
-        m = re.match(r"^cari\s+(.+)", q)
+        m = re.fullmatch(r"cari\s+(.+)", q)
         if m:
             rows = json.loads(cari_perangkat(m.group(1)))
             if not rows:
                 return f"Perangkat '{m.group(1)}' tidak ditemukan di DHCP."
             return "🔎 " + "\n".join(f"• {r.get('comment') or r.get('host_name') or '-'} — {r['ip']} ({r['mac']}) {r['status']}"
                                      for r in rows[:10])
-        if re.search(r"\b(status|cek|kondisi|internet|jaringan|router)\b", q) or not q:
+        if q in ("status", "cek"):
             snap = agent.take_snapshot()
             if snap.get("unreachable"):
                 return f"🔴 Router {label} tidak bisa dihubungi: {snap['unreachable']}"
@@ -186,18 +188,27 @@ def basic_answer(question: str) -> str:
             return "\n".join(lines)
     except Exception as e:
         return f"⚠️ Gagal membaca router: {type(e).__name__}: {e}"
-    return HELP
+    return ""  # bukan perintah yang dikenal → diam (supaya salah ketik tidak dibalas)
 
 
-def answer(question: str) -> str:
+def answer(question: str, from_ids=None, channel: str = "dm") -> str:
+    """Balasan untuk bot WhatsApp. String kosong = jangan membalas apa pun."""
     q = (question or "").strip()
-    if q.lower() in ("", "help", "bantuan", "menu", "?"):
-        return HELP
     with _LOCK:
-        text = ai.run_agent(q, [_safe(f) for f in TOOLS])
-        if text:
-            return text
-        return basic_answer(q)
+        # 1) perintah atur bandwidth (#bw ...) & konfirmasinya — TIDAK PERNAH lewat AI
+        bw = bandwidth.handle(q, from_ids, channel)
+        if bw is not None:
+            return bw
+        if q.lower() in ("help", "bantuan", "menu", "?"):
+            return HELP
+        if not q:
+            return ""
+        # 2) perintah baca yang persis (status, top, ...) — cepat & tanpa biaya
+        basic = basic_answer(q)
+        if basic:
+            return basic
+        # 3) pertanyaan bebas → AI (hanya bila API key diisi); tanpa AI → diam
+        return ai.run_agent(q, [_safe(f) for f in TOOLS]) or ""
 
 
 # ── server HTTP lokal ───────────────────────────────────────────────────────
@@ -222,10 +233,13 @@ class _Handler(BaseHTTPRequestHandler):
             n = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(min(n, 10000)) or b"{}")
             question = str(body.get("question", ""))[:1000]
+            from_ids = [str(x) for x in (body.get("from_ids") or [body.get("from", "?")])][:6]
+            channel = "group" if body.get("channel") == "group" else "dm"
         except (ValueError, json.JSONDecodeError):
             return self._reply(400, {"error": "JSON tidak valid"})
-        log.info(f"[tanya] {body.get('from', '?')}: {question!r}")
-        self._reply(200, {"answer": answer(question)})
+        shown = "#bw ***" if bandwidth.PREFIX_RE.match(question) else question  # jangan catat PIN
+        log.info(f"[tanya] {from_ids[0]} ({channel}): {shown!r}")
+        self._reply(200, {"answer": answer(question, from_ids, channel)})
 
     def log_message(self, *args):  # jangan banjiri log
         pass

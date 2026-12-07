@@ -71,14 +71,14 @@ def _ros_id(val: Any) -> int:
         return -1
 
 
-def connect():
-    """Buka koneksi API. Import di dalam fungsi supaya modul lain (tes) tak butuh librouteros."""
+def connect(username: str | None = None, password: str | None = None):
+    """Buka koneksi API (default: user read-only). Import di dalam fungsi supaya tes tak butuh librouteros."""
     from librouteros import connect as ros_connect
     from librouteros.login import plain, token
 
     kwargs: dict[str, Any] = {
-        "username": config.USER,
-        "password": config.PASSWORD,
+        "username": username or config.USER,
+        "password": password if password is not None else config.PASSWORD,
         "port": config.PORT,
         "timeout": config.TIMEOUT,
         "login_method": token if config.LEGACY_LOGIN else plain,

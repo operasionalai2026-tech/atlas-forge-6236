@@ -235,5 +235,129 @@ def test_basic_answer_without_ai(monkeypatch):
     assert "Status RB-Kantor" in ask.basic_answer("status")
     assert "Kasir — 192.168.3.30" in ask.basic_answer("cari kasir")
     assert "loss 0%" in ask.basic_answer("ping google.com")
-    assert "Perintah yang bisa dipakai" in ask.answer("menu")
+    assert "Ketik persis" in ask.answer("menu")
     assert ask.ping("google.com; /system reboot") == "Alamat tidak valid."
+
+
+# ── pengatur bandwidth lewat WhatsApp (#bw) ────────────────────────────────
+class FakeQueues(list):
+    """Tiruan Path /queue/simple: bisa di-iterasi + add/update/remove."""
+    def __init__(self, store):
+        super().__init__(copy.deepcopy(store))
+        self.store = store
+
+    def add(self, **kw):
+        row = {".id": f"*Q{len(self.store) + 1}", **kw}
+        before = kw.get("place-before")
+        idx = next((i for i, r in enumerate(self.store) if r[".id"] == before), len(self.store))
+        self.store.insert(idx, row)
+        return row[".id"]
+
+    def update(self, **kw):
+        row = next(r for r in self.store if r[".id"] == kw[".id"])
+        row.update({k: v for k, v in kw.items() if k != ".id"})
+
+    def remove(self, *ids):
+        self.store[:] = [r for r in self.store if r[".id"] not in ids]
+
+
+@pytest.fixture
+def bw(monkeypatch, tmp_path):
+    from mikrotik_agent import bandwidth
+    api = FakeApi()
+    api.data[("ip", "address")] = [{"address": "192.168.3.1/24", "interface": "bridge"},
+                                   {"address": "10.0.0.2/30", "interface": "ether1"}]
+    api.data[("ip", "dhcp-server", "lease")] = [{"address": "192.168.3.25", "host-name": "Laptop-Budi", "status": "bound"}]
+    api.data[("ip", "firewall", "filter")] = [{"action": "fasttrack-connection", "disabled": False}]
+    queues = [{".id": "*1", "name": "Manual-Kasir", "target": "192.168.3.30/32", "max-limit": "1000000/2000000", "comment": ""}]
+    orig_path = api.path
+    api.path = lambda *p: FakeQueues(queues) if p == ("queue", "simple") else orig_path(*p)
+    used = {}
+
+    def fake_connect(username=None, password=None):
+        used["user"] = username
+        return api
+    monkeypatch.setattr(routeros, "connect", fake_connect)
+    monkeypatch.setattr(config, "BW_ENABLED", True)
+    monkeypatch.setattr(config, "BW_PIN", "482913")
+    monkeypatch.setattr(config, "BW_PASSWORD", "x")
+    monkeypatch.setattr(config, "BW_USER", "bw-control")
+    monkeypatch.setattr(config, "BW_ALLOWED", ["6281384832026"])
+    monkeypatch.setattr(config, "LOG_DIR", str(tmp_path))
+    bandwidth._pending.clear(); bandwidth._fails.clear(); bandwidth._locked_until = 0.0
+    return bandwidth, queues, used
+
+
+ME = ["6281384832026"]
+
+
+def test_bw_normal_text_is_never_a_command(bw):
+    bandwidth, queues, _ = bw
+    for text in ["batas 192.168.3.25 2M", "bw 482913 batas 192.168.3.25 2M", "ya", "ya 1234", "tolong batasi laptop budi"]:
+        assert bandwidth.handle(text, ME) is None
+    from mikrotik_agent import ask
+    assert ask.answer("halo, internet lagi lemot ya?", ME) == ""   # tanpa AI: diam
+    assert len(queues) == 1
+
+
+def test_bw_full_flow_add_then_remove(bw):
+    bandwidth, queues, used = bw
+    reply = bandwidth.handle("#bw 482913 batas 192.168.3.25 2M/5M", ME)
+    assert "Konfirmasi" in reply and "Laptop-Budi" in reply and "FastTrack" in reply
+    assert len(queues) == 1, "belum boleh berubah sebelum konfirmasi"
+    code = bandwidth._pending[ME[0]]["code"]
+
+    assert "Kode salah" in bandwidth.handle("ya 0000" if code != "0000" else "ya 1111", ME)
+    assert len(queues) == 1
+    done = bandwidth.handle(f"YA {code}", ME)
+    assert "✅" in done and used["user"] == "bw-control"
+    q = queues[0]  # diletakkan paling atas
+    assert q["target"] == "192.168.3.25/32" and q["max-limit"] == "2000000/5000000"
+    assert q["comment"].startswith("dibuat-bot-wa")
+
+    # ubah batas (update queue yang sama, tidak menambah baru)
+    bandwidth.handle("#bw 482913 batas 192.168.3.25 10M", ME)
+    bandwidth.handle(f"ya {bandwidth._pending[ME[0]]['code']}", ME)
+    assert len(queues) == 2 and queues[0]["max-limit"] == "10000000/10000000"
+    assert "Laptop-Budi" in bandwidth.handle("#bw 482913 daftar", ME)
+
+    bandwidth.handle("#bw 482913 hapus 192.168.3.25", ME)
+    bandwidth.handle(f"ya {bandwidth._pending[ME[0]]['code']}", ME)
+    assert [r["name"] for r in queues] == ["Manual-Kasir"]
+
+
+def test_bw_safety_rules(bw, monkeypatch):
+    bandwidth, queues, _ = bw
+    # nomor lain & grup ditolak
+    assert "tidak diizinkan" in bandwidth.handle("#bw 482913 batas 192.168.3.25 2M", ["6289999"])
+    assert "chat pribadi" in bandwidth.handle("#bw 482913 batas 192.168.3.25 2M", ME, channel="group")
+    # IP router sendiri, IP publik, IP di luar LAN, queue manual
+    assert "router sendiri" in bandwidth.handle("#bw 482913 batas 192.168.3.1 2M", ME)
+    assert "bukan IP jaringan lokal" in bandwidth.handle("#bw 482913 batas 8.8.8.8 2M", ME)
+    assert "tidak berada di jaringan LAN" in bandwidth.handle("#bw 482913 batas 172.16.5.5 2M", ME)
+    assert "queue manual" in bandwidth.handle("#bw 482913 batas 192.168.3.30 2M", ME)
+    # kecepatan aneh
+    assert "tidak valid" in bandwidth.handle("#bw 482913 batas 192.168.3.25 5X", ME)
+    assert "tidak valid" in bandwidth.handle("#bw 482913 batas 192.168.3.25 10k", ME)   # < 64k
+    # konfirmasi kedaluwarsa
+    bandwidth.handle("#bw 482913 batas 192.168.3.25 2M", ME)
+    bandwidth._pending[ME[0]]["expires"] = 0
+    assert "kedaluwarsa" in bandwidth.handle(f"ya {bandwidth._pending[ME[0]]['code']}", ME)
+    # batal
+    bandwidth.handle("#bw 482913 batas 192.168.3.25 2M", ME)
+    assert "Dibatalkan" in bandwidth.handle("batal", ME)
+    assert len(queues) == 1
+
+
+def test_bw_pin_lockout(bw):
+    bandwidth, queues, _ = bw
+    assert "sisa 2" in bandwidth.handle("#bw 111111 daftar", ME)
+    assert "sisa 1" in bandwidth.handle("#bw 222222 daftar", ME)
+    assert "dikunci" in bandwidth.handle("#bw 333333 daftar", ME)
+    assert "terkunci" in bandwidth.handle("#bw 482913 daftar", ME), "PIN benar pun ditolak saat terkunci"
+
+
+def test_bw_disabled_by_default(bw, monkeypatch):
+    bandwidth, _, _ = bw
+    monkeypatch.setattr(config, "BW_ENABLED", False)
+    assert "belum diaktifkan" in bandwidth.handle("#bw 482913 daftar", ME)
