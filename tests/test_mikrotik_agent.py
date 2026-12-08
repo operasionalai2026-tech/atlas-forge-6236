@@ -501,3 +501,28 @@ def test_monitored_device_tplink_down_and_question(smart_env, monkeypatch):
     assert "BVR LT 1 🔴" in s and "BVR LT 2 ✅" in s
     api.dead.clear()
     assert "device_down:BVR LT 1" in _poll(state, api, 180)["recovered"]
+
+
+def test_status_info_at_17_18_19(monkeypatch):
+    from datetime import datetime as dt
+    monkeypatch.setattr(config, "STATUS_TIMES", ["17:00", "18:00", "19:00"])
+    state = {}
+    assert agent.status_due(state, dt(2026, 12, 8, 16, 59)) is None
+    assert agent.status_due(state, dt(2026, 12, 8, 17, 0)) == "17:00"
+    state["status_sent"]["17:00"] = "2026-12-08"
+    assert agent.status_due(state, dt(2026, 12, 8, 17, 30)) is None      # hanya 1x
+    assert agent.status_due(state, dt(2026, 12, 8, 18, 1)) == "18:00"
+    # komputer baru menyala jam 21:00 → tidak mengirim info yang sudah lewat jauh
+    late = {}
+    assert agent.status_due(late, dt(2026, 12, 8, 21, 0)) is None
+    assert late["status_sent"] == {"17:00": "2026-12-08", "18:00": "2026-12-08", "19:00": "2026-12-08"}
+    # besoknya jalan lagi
+    assert agent.status_due(late, dt(2026, 12, 9, 17, 5)) == "17:00"
+
+    api = FakeApi()
+    monkeypatch.setattr(routeros, "connect", lambda *a, **k: api)
+    sent = []
+    monkeypatch.setattr(agent, "_send", lambda m, d, g=False: (sent.append((g, m)) or True))
+    msg = agent.send_status({"daily": {"devices": {"192.168.3.25": [2e9, 1e8, "Laptop-Budi"]}}}, "17:00")
+    assert "Info jaringan jam 17:00 — RB-Kantor" in msg and "Semua normal" in msg and "Laptop-Budi" in msg
+    assert sent == [(False, msg)]                                          # hanya ke nomor Anda

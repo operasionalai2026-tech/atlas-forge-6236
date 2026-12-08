@@ -1,5 +1,6 @@
 """Orkestrasi: polling → evaluasi → state (baru/pulih/pengingat) → AI → WhatsApp."""
 from __future__ import annotations
+import copy
 import json
 import logging
 import os
@@ -391,6 +392,83 @@ def report(state: dict, dry_run: bool = False) -> str:
     return message
 
 
+def _slots() -> list[tuple[int, int, str]]:
+    out = []
+    for t in config.STATUS_TIMES:
+        try:
+            hh, mm = (int(x) for x in t.strip().split(":"))
+        except ValueError:
+            continue
+        if 0 <= hh < 24 and 0 <= mm < 60:
+            out.append((hh, mm, f"{hh:02d}:{mm:02d}"))
+    return sorted(out)
+
+
+def status_due(state: dict, now: datetime | None = None) -> str | None:
+    """Jam info berkala yang harus dikirim sekarang (mis. "17:00"), atau None.
+    Hanya dikirim bila belum lewat 60 menit dari jadwalnya, supaya komputer yang baru
+    menyala malam hari tidak mengirim 3 info sekaligus. Tiap jam hanya 1x per hari."""
+    now = now or datetime.now()
+    today = now.strftime("%Y-%m-%d")
+    sent = state.setdefault("status_sent", {})
+    due = None
+    for hh, mm, label in _slots():
+        at = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        if now < at or sent.get(label) == today:
+            continue
+        if (now - at).total_seconds() <= 3600:
+            due = label
+        else:
+            sent[label] = today  # terlewat jauh → lewati, jangan dikirim terlambat
+    return due
+
+
+def status_message(state: dict, slot: str) -> str:
+    snap = take_snapshot()
+    label = router_label(snap)
+    lines = [f"🕔 *Info jaringan jam {slot} — {label}*"]
+    if snap.get("unreachable"):
+        lines.append(f"🔴 Router tidak bisa dihubungi: {snap['unreachable']}")
+        return "\n".join(lines)
+    issues, _ = checks.evaluate(snap, copy.deepcopy(state))
+    lines.append("✅ Semua normal." if not issues else f"⚠️ {len(issues)} hal perlu diperhatikan:")
+    lines += [f"{SEV_ICON.get(v['severity'], '•')} {v['msg']}" for v in issues.values()]
+    pings = [f"{t} {p['avg_ms']:.0f} ms" if p.get("avg_ms") is not None else f"{t} tidak membalas"
+             for t, p in (snap.get("ping") or {}).items()]
+    if pings:
+        lines.append("🌐 Ping: " + ", ".join(pings))
+    res = snap.get("resource") or {}
+    if res:
+        lines.append(f"🖥️ CPU {res.get('cpu_load') or 0:.0f}% · RAM sisa {res.get('mem_free_pct') or 0:.0f}%")
+    if snap.get("dhcp"):
+        lines.append(f"📱 Perangkat terhubung: {snap['dhcp']['bound']}")
+    if snap.get("devices"):
+        lines.append("📶 " + " · ".join(f"{n} {'✅' if d.get('received') else '🔴'}" for n, d in snap["devices"].items()))
+    d = state.get("daily") or {}
+    devs = sorted((d.get("devices") or {}).items(), key=lambda x: -(x[1][0] + x[1][1]))
+    if devs:
+        tot = sum(v[0] + v[1] for _, v in devs)
+        lines += ["", f"📦 Pemakaian sejak pagi (perkiraan): {fmt_bytes(tot)}. Terbanyak:"]
+        lines += [f"{i}. {info[2] or ip}: {fmt_bytes(info[0] + info[1])}" for i, (ip, info) in enumerate(devs[:3], 1)]
+    today = datetime.now().strftime("%Y-%m-%d")
+    inc = [h for h in state.get("history", []) if str(h.get("start", "")).startswith(today)
+           and h.get("severity") in ("kritis", "peringatan")]
+    putus = sum(1 for h in inc if h.get("key") == "internet_down")
+    lines.append("")
+    lines.append(f"📜 Gangguan hari ini: {len(inc)}" + (f" (internet putus {putus}x)" if putus else ""))
+    return "\n".join(lines)
+
+
+def send_status(state: dict, slot: str, dry_run: bool = False) -> str:
+    message = status_message(state, slot)
+    deliver(state, message, dry_run)
+    if config.STATUS_TO_GROUP:
+        deliver(state, message, dry_run, group=True)
+    state.setdefault("status_sent", {})[slot] = datetime.now().strftime("%Y-%m-%d")
+    log.info(f"Info jaringan jam {slot} dikirim.")
+    return message
+
+
 def _report_due(state: dict) -> bool:
     if not config.REPORT_TIME:
         return False
@@ -414,6 +492,9 @@ def run_loop(dry_run: bool = False) -> None:
             poll(state, dry_run)
             if _report_due(state):
                 report(state, dry_run)
+            slot = status_due(state)
+            if slot:
+                send_status(state, slot, dry_run)
         except Exception:
             log.exception("Error tak terduga di siklus polling (lanjut ke siklus berikutnya).")
         finally:

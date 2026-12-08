@@ -53,6 +53,9 @@ INTERVAL_SEC    = _int("MIKROTIK_INTERVAL", 60)       # jeda antar polling (mode
 CONFIRM_POLLS   = _int("MIKROTIK_CONFIRM_POLLS", 2)   # masalah harus muncul N polling berturut2
 REMIND_MIN      = _int("MIKROTIK_REMIND_MIN", 60)     # ingatkan ulang tiap N menit kalau belum pulih
 REPORT_TIME     = _get("MIKROTIK_REPORT_TIME", "07:00")  # laporan harian di mode --loop; kosong = mati
+# Info kondisi jaringan singkat, dikirim 1x di tiap jam ini setiap hari (kosongkan untuk mematikan).
+STATUS_TIMES    = _list("MIKROTIK_STATUS_TIMES", "17:00,18:00,19:00")
+STATUS_TO_GROUP = _bool("MIKROTIK_STATUS_GROUP", False)  # juga kirim ke grup gangguan?
 
 # ── Ping WAN (dijalankan DARI router) ──────────────────────────────────────
 PING_TARGETS    = _list("MIKROTIK_PING_TARGETS", "8.8.8.8,1.1.1.1")
