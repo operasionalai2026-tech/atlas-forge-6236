@@ -91,6 +91,31 @@ Kalau internet putus total, komputer ini juga tidak bisa mengirim WhatsApp. Pesa
 terkirim ke grup begitu internet kembali, bersama kabar pulihnya. Gangguan sebagian (satu ISP putus tapi
 failover jalan, link ke cabang putus) langsung terkirim.
 
+### Tanya pakai bahasa sehari-hari (tanpa AI)
+
+Bot memahami pertanyaan biasa tanpa API key dan tanpa biaya. Semuanya diproses di komputer ini
+(`mikrotik_agent/smart.py`): kata gaul/singkatan diseragamkan (`lemot`, `gmn`, `inet`, `konek`), salah
+ketik ringan dikoreksi, lalu dicocokkan ke jenis pertanyaan.
+
+| Contoh pertanyaan | Jawaban |
+|-------------------|---------|
+| kenapa internet lemot? / internet mati? | Cek lengkap: ping, link ISP, failover, CPU, bandwidth penuh, pemakai terbesar, plus saran |
+| internet aman? / wifi gmn? | Ringkasan status |
+| siapa yang paling boros? | Pemakai bandwidth terbesar 5 detik terakhir |
+| pemakaian hari ini / kuota | Perkiraan pemakaian per perangkat |
+| berapa perangkat yang konek? | Jumlah dan daftar perangkat |
+| laptop budi pakai berapa? / kasir / 192.168.3.25 | Detail perangkat: online, trafik sekarang, pemakaian hari ini, batas, ping |
+| bisa buka youtube? / ping 8.8.8.8 | Ping dari router |
+| tadi ada gangguan? / kemarin ada putus? / seminggu ini? | Riwayat gangguan |
+| kapan router terakhir restart? / cpu berapa? / suhu? | Uptime dan kondisi router |
+| pakai ISP mana? / ada yang coba login? / siapa yang dibatasi? | Jalur internet, login gagal, daftar queue |
+
+Pesan yang jelas berupa pertanyaan tapi tidak dipahami dibalas dengan contoh. Obrolan biasa (bukan
+pertanyaan) tidak dibalas. Kalau API key Claude diisi, pertanyaan yang tidak dipahami diteruskan ke AI.
+
+Grup yang dipilih lewat `ATUR_GRUP_ALERT.bat` otomatis juga boleh bertanya: mention bot lalu awali dengan
+`internet`, `wifi`, atau `jaringan` (contoh: `@bot internet lemot kenapa?`).
+
 Bot tanya-jawab juga **hanya bisa membaca**. Kalau diminta memblokir perangkat atau me-restart router,
 bot menjelaskan bahwa ia tidak bisa melakukannya dan memberikan perintah untuk dijalankan sendiri.
 

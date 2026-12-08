@@ -43,7 +43,9 @@ const NET_PREFIX = /^(jaringan|internet|wifi|router|mikrotik|net)\b[:,\s]*/i;
 const csv = (v) => String(v || '').split(',').map((x) => x.trim()).filter(Boolean);
 const ALLOWED_NUMBERS = csv(envGet('MIKROTIK_WA_ALLOWED', '') || envGet('FONNTE_TARGET', ''))
   .map((n) => n.replace(/[^0-9]/g, '').replace(/^0/, '62'));
-const ALLOWED_GROUPS = csv(envGet('MIKROTIK_WA_GROUPS', '') || envGet('WA_GROUP_ID', ''));
+// grup penerima info gangguan (ATUR_GRUP_ALERT.bat) otomatis boleh bertanya juga (hanya baca)
+const ALLOWED_GROUPS = csv(envGet('MIKROTIK_WA_GROUPS', '') || envGet('WA_GROUP_ID', ''))
+  .concat(csv(envGet('MIKROTIK_WA_ALERT_GROUP', '')));
 
 function senderIds(key) {
   // WhatsApp kadang memakai LID (bukan nomor) — kumpulkan semua kandidat id pengirim

@@ -264,7 +264,7 @@ def test_basic_answer_without_ai(monkeypatch):
     assert "Status RB-Kantor" in ask.basic_answer("status")
     assert "Kasir — 192.168.3.30" in ask.basic_answer("cari kasir")
     assert "loss 0%" in ask.basic_answer("ping google.com")
-    assert "Ketik persis" in ask.answer("menu")
+    assert "bahasa sehari-hari" in ask.answer("menu")
     assert ask.ping("google.com; /system reboot") == "Alamat tidak valid."
 
 
@@ -320,13 +320,17 @@ def bw(monkeypatch, tmp_path):
 ME = ["6281384832026"]
 
 
-def test_bw_normal_text_is_never_a_command(bw):
+def test_bw_normal_text_is_never_a_command(bw, monkeypatch):
+    import time as _time
+    monkeypatch.setattr(_time, "sleep", lambda s: None)
     bandwidth, queues, _ = bw
     for text in ["batas 192.168.3.25 2M", "bw 482913 batas 192.168.3.25 2M", "ya", "ya 1234", "tolong batasi laptop budi"]:
         assert bandwidth.handle(text, ME) is None
     from mikrotik_agent import ask
-    assert ask.answer("halo, internet lagi lemot ya?", ME) == ""   # tanpa AI: diam
-    assert len(queues) == 1
+    for text in ["halo, internet lagi lemot ya?", "tolong batasi laptop budi", "ya 1234"]:
+        reply = ask.answer(text, ME)
+        assert "Konfirmasi" not in reply                      # pertanyaan dijawab, tidak pernah mengubah apa pun
+    assert len(queues) == 1 and queues[0]["name"] == "Manual-Kasir"
 
 
 def test_bw_full_flow_add_then_remove(bw):
@@ -400,3 +404,79 @@ def test_help_hides_bw_for_question_only_numbers(bw):
     assert "#bw" not in other and "status" in other
     # nomor tambahan tetap tidak bisa mengatur bandwidth
     assert "tidak diizinkan" in ask.answer("#bw 482913 daftar", ["6281372246963"]).lower()
+
+
+# ── tanya pintar tanpa AI ──────────────────────────────────────────────────
+@pytest.fixture
+def smart_env(monkeypatch):
+    import time as _time
+    from mikrotik_agent import ask, smart
+    api = FakeApi()
+    api.data[("ip", "dhcp-server", "lease")] = [
+        {"address": "192.168.3.25", "host-name": "Laptop-Budi", "mac-address": "AA:BB", "status": "bound"},
+        {"address": "192.168.3.30", "comment": "Kasir Depan", "mac-address": "CC:DD", "status": "bound"},
+        {"address": "192.168.3.40", "host-name": "HP-Sinta", "mac-address": "EE:FF", "status": "waiting"},
+    ]
+    api.data[("ip", "address")] = [{"address": "192.168.3.1/24", "interface": "bridge"}]
+    api.data[("queue", "simple")] = [{"name": "WA-BW 192.168.3.25", "target": "192.168.3.25/32",
+                                       "max-limit": "2000000/5000000", "comment": "dibuat-bot-wa Laptop-Budi"}]
+    conns = iter([
+        [_conn("*1", "192.168.3.25:5000", "142.250.1.1:443", 0, 0)],
+        [_conn("*1", "192.168.3.25:5000", "142.250.1.1:443", 500_000, 40_000_000)],
+    ] * 20)
+    orig = api.path
+
+    def path(*p):
+        if p == ("ip", "firewall", "connection"):
+            return next(conns)
+        if p == ("interface",):
+            rows = orig(*p)
+            rows[0]["rx-byte"] = api.iface("ether1")["rx-byte"]
+            api.iface("ether1")["rx-byte"] += 45_000_000   # ±90 Mbps di jeda 4 detik
+            return rows
+        return orig(*p)
+    api.path = path
+    monkeypatch.setattr(routeros, "connect", lambda *a, **k: api)
+    monkeypatch.setattr(_time, "sleep", lambda s: None)
+    t = iter(range(1_000_000, 2_000_000, 4))
+    monkeypatch.setattr(smart.time, "time", lambda: next(t))
+    state = {"daily": {"since": 0, "devices": {"192.168.3.25": [3e9, 2e8, "Laptop-Budi"],
+                                                "192.168.3.30": [1e8, 1e7, "Kasir Depan"]}},
+             "history": [{"key": "internet_down", "severity": "kritis", "msg": "INTERNET PUTUS",
+                          "start": "2026-01-01T10:00", "end": "2026-01-01T10:12", "duration_min": 12}]}
+    monkeypatch.setattr(agent, "load_state", lambda: copy.deepcopy(state))
+    return ask, smart, api
+
+
+def test_smart_understands_everyday_questions(smart_env):
+    ask, smart, api = smart_env
+    a = ask.answer("kok inetnya lemot bgt?")
+    assert "Hasil cek jaringan" in a and "hampir penuh" in a and "Laptop-Budi" in a
+    assert "#bw" not in a                       # bukan nomor pemilik → tanpa petunjuk #bw
+    assert "Status RB-Kantor" in ask.answer("internet aman?")
+    assert "Laptop-Budi" in ask.answer("siapa yang paling boros?")
+    assert "3.00 GB" in ask.answer("pemakaian hari ini")
+    assert "Perangkat terhubung: 2" in ask.answer("berapa perangkat yang konek?")
+    assert "sudah menyala 3d4h5m6s" in ask.answer("kapan router terakhir restart?")
+    assert "CPU: 12%" in ask.answer("cpu berapa")
+    assert "bisa* menjangkau youtube.com" in ask.answer("bisa buka youtube?")
+    assert "Internet putus 1 kali" in ask.answer("riwayat gangguan")
+    assert "10.0.0.1" in ask.answer("pakai isp apa?")
+    assert "WA-BW 192.168.3.25" in ask.answer("siapa saja yang dibatasi?")
+
+
+def test_smart_device_questions(smart_env):
+    ask, smart, api = smart_env
+    a = ask.answer("laptop budi pakai berapa hari ini?")
+    assert "*Laptop-Budi*" in a and "3.00 GB" in a and "↑2.0 Mbps ↓5.0 Mbps" in a
+    assert "Kasir Depan" in ask.answer("kasir")
+    assert "tidak terhubung" in ask.answer("hp sinta online gak?")
+    assert "*Laptop-Budi*" in ask.answer("192.168.3.25 lagi ngapain")
+
+
+def test_smart_stays_silent_on_chatter(smart_env):
+    ask, smart, api = smart_env
+    for chat in ("nanti saya ke kantor", "ok", "siap pak", "barangnya sudah dikirim besok pagi"):
+        assert ask.answer(chat) == "", chat
+    assert "belum paham" in ask.answer("apakah besok hujan?")
+    assert "Halo" in ask.answer("halo")

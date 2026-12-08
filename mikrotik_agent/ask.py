@@ -14,7 +14,7 @@ import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import agent, ai, bandwidth, checks, config, routeros
+from . import agent, ai, bandwidth, checks, config, routeros, smart
 
 log = logging.getLogger("mikrotik_agent")
 _LOCK = threading.Lock()  # satu pertanyaan sekaligus (hemat beban router & biaya AI)
@@ -132,14 +132,20 @@ def _safe(fn):
 
 # ── jawaban tanpa AI ────────────────────────────────────────────────────────
 HELP = """🤖 *Asisten jaringan MikroTik*
-Ketik persis salah satu perintah ini:
-• *status* — kondisi router & internet
-• *top* — perangkat paling boros bandwidth sekarang
-• *kuota* — perkiraan pemakaian per perangkat hari ini
-• *ping <alamat>* — contoh: ping google.com
-• *cari <nama>* — cari perangkat, contoh: cari kasir
+Tanya pakai bahasa sehari-hari, contoh:
+• kenapa internet lemot?
+• internet aman?
+• siapa yang paling boros?
+• pemakaian hari ini
+• berapa perangkat yang konek?
+• laptop budi pakai berapa? (sebut nama/IP perangkat)
+• bisa buka youtube?
+• tadi ada gangguan? / kemarin ada putus?
+• kapan router terakhir restart? · cpu berapa?
+• pakai ISP mana? · ada yang coba login? · siapa yang dibatasi?
+Perintah singkat: *status*, *top*, *kuota*, *ping <alamat>*, *cari <nama>*
 • *#bw* — atur batas bandwidth (butuh PIN, ketik #bw untuk format)
-Pesan lain tidak dibalas."""
+Obrolan biasa yang bukan pertanyaan jaringan tidak dibalas."""
 
 
 def basic_answer(question: str) -> str:
@@ -210,8 +216,19 @@ def answer(question: str, from_ids=None, channel: str = "dm") -> str:
         basic = basic_answer(q)
         if basic:
             return basic
-        # 3) pertanyaan bebas → AI (hanya bila API key diisi); tanpa AI → diam
-        return ai.run_agent(q, [_safe(f) for f in TOOLS]) or ""
+        # 3) pertanyaan bahasa sehari-hari → tanya pintar (tanpa AI, gratis)
+        smart_ans = smart.answer(q)
+        if smart_ans:
+            if not (config.BW_ENABLED and bandwidth._allowed(from_ids)):
+                # nomor yang hanya boleh bertanya tidak diberi petunjuk perintah #bw
+                smart_ans = "\n".join(l for l in smart_ans.splitlines() if "#bw" not in l)
+            return smart_ans
+        # 4) belum dipahami → AI bila API key diisi
+        ai_ans = ai.run_agent(q, [_safe(f) for f in TOOLS])
+        if ai_ans:
+            return ai_ans
+        # 5) tetap tidak paham: balas contoh HANYA bila jelas sebuah pertanyaan; obrolan biasa → diam
+        return smart.not_understood() if smart.looks_like_question(q) else ""
 
 
 # ── server HTTP lokal ───────────────────────────────────────────────────────
