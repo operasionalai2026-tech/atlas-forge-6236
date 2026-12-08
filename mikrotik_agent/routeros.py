@@ -255,8 +255,13 @@ def device_names(api) -> dict[str, dict]:
             ip = r.get("active-address") or r.get("address")
             if not ip:
                 continue
-            name = r.get("comment") or r.get("host-name") or r.get("active-mac-address") or r.get("mac-address")
-            out[str(ip)] = {"name": str(name or ip), "mac": r.get("active-mac-address") or r.get("mac-address")}
+            comment, host = r.get("comment"), r.get("host-name")
+            if comment and host and str(host).lower() not in str(comment).lower():
+                name = f"{comment} / {host}"  # nama dari admin + nama PC/HP-nya
+            else:
+                name = comment or host or r.get("active-mac-address") or r.get("mac-address")
+            out[str(ip)] = {"name": str(name or ip), "mac": r.get("active-mac-address") or r.get("mac-address"),
+                            "host": host, "status": r.get("status")}
     except Exception:
         pass
     try:

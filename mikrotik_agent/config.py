@@ -53,9 +53,14 @@ INTERVAL_SEC    = _int("MIKROTIK_INTERVAL", 60)       # jeda antar polling (mode
 CONFIRM_POLLS   = _int("MIKROTIK_CONFIRM_POLLS", 2)   # masalah harus muncul N polling berturut2
 REMIND_MIN      = _int("MIKROTIK_REMIND_MIN", 60)     # ingatkan ulang tiap N menit kalau belum pulih
 REPORT_TIME     = _get("MIKROTIK_REPORT_TIME", "07:00")  # laporan harian di mode --loop; kosong = mati
-# Info kondisi jaringan singkat, dikirim 1x di tiap jam ini setiap hari (kosongkan untuk mematikan).
-STATUS_TIMES    = _list("MIKROTIK_STATUS_TIMES", "17:00,18:00,19:00")
-STATUS_TO_GROUP = _bool("MIKROTIK_STATUS_GROUP", False)  # juga kirim ke grup gangguan?
+# Laporan per jam ke nomor FONNTE_TARGET, 1x di tiap jadwal. Format: "HH:MM" atau rentang jam "HH-HH"
+# (tiap jam tepat). Contoh: "00-23" = tiap jam 24 jam, "08-21" = tiap jam 08:00..21:00,
+# "12:00,17:00" = dua kali sehari. Kosongkan untuk mematikan.
+STATUS_TIMES    = _list("MIKROTIK_STATUS_TIMES", "00-23")
+STATUS_TO_GROUP = _bool("MIKROTIK_STATUS_GROUP", False)  # laporan per jam juga ke grup gangguan?
+# Laporan tutup operasional ke grup gangguan (MIKROTIK_WA_ALERT_GROUP). Kosongkan untuk mematikan.
+CLOSING_TIME    = _get("MIKROTIK_CLOSING_TIME", "21:00")
+TOP_N           = _int("MIKROTIK_TOP_N", 10)              # jumlah peringkat pemakai terbanyak
 
 # ── Ping WAN (dijalankan DARI router) ──────────────────────────────────────
 PING_TARGETS    = _list("MIKROTIK_PING_TARGETS", "8.8.8.8,1.1.1.1")

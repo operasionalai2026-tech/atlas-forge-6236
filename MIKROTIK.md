@@ -16,7 +16,8 @@ PC kantor (satu LAN dengan router)
   masalah PULIH ──► "✅ Pulih (berlangsung X menit)"
   belum pulih  ──► pengingat tiap 60 menit
   jam 07:00    ──► laporan harian + ringkasan AI
-  jam 17/18/19 ──► info kondisi jaringan singkat
+  tiap jam     ──► laporan per jam ke nomor pemilik (peringkat 1–10 pemakai terbanyak)
+  jam 21:00    ──► laporan tutup operasional ke grup
 ```
 
 > Agent **tidak pernah mengubah konfigurasi router**. Semua perintahnya hanya `print` dan `ping`,
@@ -234,8 +235,10 @@ WhatsApp memakai `WA_GROUP_ID` (daemon lokal `whatsapp/bot.js`) bila ada, lalu `
 | `MIKROTIK_CONFIRM_POLLS` | `2` | masalah harus muncul N polling berturut-turut sebelum alert |
 | `MIKROTIK_REMIND_MIN` | `60` | pengingat jika belum pulih (menit) |
 | `MIKROTIK_REPORT_TIME` | `07:00` | jam laporan harian (kosongkan untuk mematikan) |
-| `MIKROTIK_STATUS_TIMES` | `17:00,18:00,19:00` | jam info kondisi jaringan singkat, 1x per jam per hari. Info yang terlewat lebih dari 60 menit (komputer mati) tidak dikirim. Kosongkan untuk mematikan |
-| `MIKROTIK_STATUS_GROUP` | `0` | `1` = info berkala juga dikirim ke grup gangguan |
+| `MIKROTIK_STATUS_TIMES` | `00-23` | laporan per jam ke `FONNTE_TARGET`: jumlah perangkat terhubung + peringkat pemakai terbanyak 1 jam terakhir. Rentang `07-21` = tiap jam 07:00–21:00, atau daftar `12:00,17:00`. Jadwal terlewat > 60 menit tidak dikirim. Kosongkan untuk mematikan |
+| `MIKROTIK_STATUS_GROUP` | `0` | `1` = laporan per jam juga dikirim ke grup gangguan |
+| `MIKROTIK_CLOSING_TIME` | `21:00` | laporan tutup operasional ke grup gangguan: perangkat terhubung, total pemakaian, peringkat pemakai terbanyak hari ini, gangguan hari ini. Tanpa grup → ke nomor pemilik. Kosongkan untuk mematikan |
+| `MIKROTIK_TOP_N` | `10` | jumlah peringkat yang ditampilkan |
 | `MIKROTIK_PING_TARGETS` | `8.8.8.8,1.1.1.1` | target ping dari router |
 | `MIKROTIK_PING_COUNT` | `4` | |
 | `MIKROTIK_PING_LOSS_PCT` | `50` | |

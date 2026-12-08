@@ -192,14 +192,15 @@ def _accumulate_usage(state: dict, snap: dict) -> None:
         return
     delta = routeros.usage_delta(_USAGE["prev"], cur)
     _USAGE.update(prev=cur, ts=snap["ts"])
-    devs = _daily(state, snap["ts"])["devices"]
     names = snap.get("device_names") or {}
-    for ip, (down, up) in delta.items():
-        acc = devs.setdefault(ip, [0.0, 0.0, None])
-        acc[0] += down
-        acc[1] += up
-        if names.get(ip):
-            acc[2] = names[ip]["name"]
+    hourly = state.setdefault("hourly", {"since": snap["ts"], "devices": {}})
+    for devs in (_daily(state, snap["ts"])["devices"], hourly["devices"]):
+        for ip, (down, up) in delta.items():
+            acc = devs.setdefault(ip, [0.0, 0.0, None])
+            acc[0] += down
+            acc[1] += up
+            if names.get(ip):
+                acc[2] = names[ip]["name"]
 
 
 def measure_top(seconds: float = 5, limit: int = 5) -> list[dict]:
@@ -393,69 +394,93 @@ def report(state: dict, dry_run: bool = False) -> str:
 
 
 def _slots() -> list[tuple[int, int, str]]:
-    out = []
+    out = set()
     for t in config.STATUS_TIMES:
+        t = t.strip()
         try:
-            hh, mm = (int(x) for x in t.strip().split(":"))
+            if "-" in t:                       # rentang jam "08-21" → tiap jam tepat
+                a, b = (int(x.split(":")[0]) for x in t.split("-", 1))
+                out.update((h, 0) for h in range(a, b + 1) if 0 <= h < 24)
+            else:
+                hh, mm = (int(x) for x in t.split(":"))
+                if 0 <= hh < 24 and 0 <= mm < 60:
+                    out.add((hh, mm))
         except ValueError:
             continue
-        if 0 <= hh < 24 and 0 <= mm < 60:
-            out.append((hh, mm, f"{hh:02d}:{mm:02d}"))
-    return sorted(out)
+    return [(hh, mm, f"{hh:02d}:{mm:02d}") for hh, mm in sorted(out)]
 
 
-def status_due(state: dict, now: datetime | None = None) -> str | None:
-    """Jam info berkala yang harus dikirim sekarang (mis. "17:00"), atau None.
-    Hanya dikirim bila belum lewat 60 menit dari jadwalnya, supaya komputer yang baru
-    menyala malam hari tidak mengirim 3 info sekaligus. Tiap jam hanya 1x per hari."""
-    now = now or datetime.now()
+def _due(sent: dict, slots, now: datetime) -> str | None:
+    """Jadwal yang harus dikirim sekarang, 1x per hari. Lewat > 60 menit → dilewati
+    (komputer yang baru menyala tidak mengirim banyak laporan sekaligus)."""
     today = now.strftime("%Y-%m-%d")
-    sent = state.setdefault("status_sent", {})
     due = None
-    for hh, mm, label in _slots():
+    for hh, mm, label in slots:
         at = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
         if now < at or sent.get(label) == today:
             continue
         if (now - at).total_seconds() <= 3600:
             due = label
         else:
-            sent[label] = today  # terlewat jauh → lewati, jangan dikirim terlambat
+            sent[label] = today
+    for label in [k for k in sent if k != due]:
+        if sent[label] != today and label not in {s[2] for s in slots}:
+            del sent[label]  # jadwal lama yang sudah dihapus dari pengaturan
     return due
+
+
+def status_due(state: dict, now: datetime | None = None) -> str | None:
+    return _due(state.setdefault("status_sent", {}), _slots(), now or datetime.now())
+
+
+def closing_due(state: dict, now: datetime | None = None) -> str | None:
+    try:
+        hh, mm = (int(x) for x in (config.CLOSING_TIME or "").split(":"))
+    except ValueError:
+        return None
+    return _due(state.setdefault("closing_sent", {}), [(hh, mm, f"{hh:02d}:{mm:02d}")], now or datetime.now())
+
+
+def ranking(devices: dict, n: int | None = None) -> list[str]:
+    """Peringkat pemakai terbanyak: '1. Nama — IP: total (↓ ↑)'."""
+    rows = sorted(devices.items(), key=lambda x: -(x[1][0] + x[1][1]))
+    rows = [(ip, v) for ip, v in rows if v[0] + v[1] >= 1e6][: n or config.TOP_N]
+    medal = {1: "🥇", 2: "🥈", 3: "🥉"}
+    return [f"{medal.get(i, f'{i}.')} {v[2] or '(tanpa nama)'} — {ip}: *{fmt_bytes(v[0] + v[1])}* "
+            f"(↓{fmt_bytes(v[0])} ↑{fmt_bytes(v[1])})" for i, (ip, v) in enumerate(rows, 1)]
+
+
+def _connected_line(snap: dict, used: int) -> str:
+    dh = snap.get("dhcp") or {}
+    return (f"📱 Perangkat terhubung sekarang: *{dh.get('bound', '-')}*"
+            + (f" · memakai internet: {used}" if used else ""))
 
 
 def status_message(state: dict, slot: str) -> str:
     snap = take_snapshot()
     label = router_label(snap)
-    lines = [f"🕔 *Info jaringan jam {slot} — {label}*"]
+    lines = [f"🕐 *Laporan jaringan jam {slot} — {label}*"]
     if snap.get("unreachable"):
         lines.append(f"🔴 Router tidak bisa dihubungi: {snap['unreachable']}")
         return "\n".join(lines)
     issues, _ = checks.evaluate(snap, copy.deepcopy(state))
-    lines.append("✅ Semua normal." if not issues else f"⚠️ {len(issues)} hal perlu diperhatikan:")
+    lines.append("✅ Jaringan normal." if not issues else f"⚠️ {len(issues)} hal perlu diperhatikan:")
     lines += [f"{SEV_ICON.get(v['severity'], '•')} {v['msg']}" for v in issues.values()]
     pings = [f"{t} {p['avg_ms']:.0f} ms" if p.get("avg_ms") is not None else f"{t} tidak membalas"
              for t, p in (snap.get("ping") or {}).items()]
     if pings:
         lines.append("🌐 Ping: " + ", ".join(pings))
-    res = snap.get("resource") or {}
-    if res:
-        lines.append(f"🖥️ CPU {res.get('cpu_load') or 0:.0f}% · RAM sisa {res.get('mem_free_pct') or 0:.0f}%")
-    if snap.get("dhcp"):
-        lines.append(f"📱 Perangkat terhubung: {snap['dhcp']['bound']}")
     if snap.get("devices"):
         lines.append("📶 " + " · ".join(f"{n} {'✅' if d.get('received') else '🔴'}" for n, d in snap["devices"].items()))
-    d = state.get("daily") or {}
-    devs = sorted((d.get("devices") or {}).items(), key=lambda x: -(x[1][0] + x[1][1]))
-    if devs:
-        tot = sum(v[0] + v[1] for _, v in devs)
-        lines += ["", f"📦 Pemakaian sejak pagi (perkiraan): {fmt_bytes(tot)}. Terbanyak:"]
-        lines += [f"{i}. {info[2] or ip}: {fmt_bytes(info[0] + info[1])}" for i, (ip, info) in enumerate(devs[:3], 1)]
-    today = datetime.now().strftime("%Y-%m-%d")
-    inc = [h for h in state.get("history", []) if str(h.get("start", "")).startswith(today)
-           and h.get("severity") in ("kritis", "peringatan")]
-    putus = sum(1 for h in inc if h.get("key") == "internet_down")
-    lines.append("")
-    lines.append(f"📜 Gangguan hari ini: {len(inc)}" + (f" (internet putus {putus}x)" if putus else ""))
+    h = state.get("hourly") or {}
+    hdev = h.get("devices") or {}
+    lines += ["", _connected_line(snap, len([v for v in hdev.values() if v[0] + v[1] >= 1e6]))]
+    since = f"sejak {datetime.fromtimestamp(h['since']).strftime('%H:%M')}" if h.get("since") else "1 jam terakhir"
+    rank = ranking(hdev)
+    lines += ["", f"🏆 *Peringkat pemakai terbanyak ({since}):*"] + (rank or ["Belum ada pemakaian tercatat."])
+    d = (state.get("daily") or {}).get("devices") or {}
+    if d:
+        lines += ["", f"📦 Total hari ini (perkiraan): {fmt_bytes(sum(v[0] + v[1] for v in d.values()))}"]
     return "\n".join(lines)
 
 
@@ -465,7 +490,57 @@ def send_status(state: dict, slot: str, dry_run: bool = False) -> str:
     if config.STATUS_TO_GROUP:
         deliver(state, message, dry_run, group=True)
     state.setdefault("status_sent", {})[slot] = datetime.now().strftime("%Y-%m-%d")
-    log.info(f"Info jaringan jam {slot} dikirim.")
+    state["hourly"] = {"since": time.time(), "devices": {}}  # mulai hitungan jam berikutnya
+    log.info(f"Laporan jam {slot} dikirim.")
+    return message
+
+
+def closing_message(state: dict) -> str:
+    snap = take_snapshot()
+    label = router_label(snap)
+    now = datetime.now()
+    d = state.get("daily") or {}
+    since = datetime.fromtimestamp(d["since"]).strftime("%H:%M") if d.get("since") else "pagi"
+    lines = [f"🏁 *Laporan tutup operasional — {label}*",
+             f"📅 {now.strftime('%d/%m/%Y')} · periode {since}–{now.strftime('%H:%M')}"]
+    if snap.get("unreachable"):
+        lines.append(f"🔴 Router tidak bisa dihubungi saat laporan dibuat: {snap['unreachable']}")
+    else:
+        issues, _ = checks.evaluate(snap, copy.deepcopy(state))
+        lines.append("✅ Kondisi saat tutup: normal." if not issues else "⚠️ Kondisi saat tutup:")
+        lines += [f"{SEV_ICON.get(v['severity'], '•')} {v['msg']}" for v in issues.values()]
+        if snap.get("devices"):
+            lines.append("📶 " + " · ".join(f"{n} {'✅' if x.get('received') else '🔴'}" for n, x in snap["devices"].items()))
+    devs = d.get("devices") or {}
+    used = [v for v in devs.values() if v[0] + v[1] >= 1e6]
+    lines += ["", _connected_line(snap, 0) if not snap.get("unreachable") else "📱 Perangkat terhubung: -",
+              f"💻 Perangkat yang memakai internet hari ini: *{len(used)}*",
+              f"📦 Total pemakaian (perkiraan): *{fmt_bytes(sum(v[0] + v[1] for v in devs.values()))}*"]
+    if d.get("rtt_n"):
+        lines.append(f"🌐 Ping rata-rata {d['rtt_sum'] / d['rtt_n']:.0f} ms")
+    rank = ranking(devs)
+    lines += ["", f"🏆 *Peringkat {config.TOP_N} pemakai terbanyak hari ini:*"] + (rank or ["Belum ada data pemakaian."])
+    today = now.strftime("%Y-%m-%d")
+    inc = [x for x in state.get("history", []) if str(x.get("start", "")).startswith(today)
+           and x.get("severity") in ("kritis", "peringatan")]
+    putus = [x for x in inc if x.get("key") == "internet_down"]
+    lines += ["", f"📜 Gangguan hari ini: *{len(inc)}*"]
+    if putus:
+        lines.append(f"🔴 Internet putus {len(putus)}x, total ±{sum(x.get('duration_min') or 0 for x in putus)} menit")
+    lines += [f"• {str(x['start'])[11:16]} {x['msg']}" for x in inc[-5:]]
+    lines += ["", "Terima kasih, selamat beristirahat 🙏"]
+    return "\n".join(lines)
+
+
+def send_closing(state: dict, slot: str, dry_run: bool = False) -> str:
+    message = closing_message(state)
+    if config.ALERT_GROUP:
+        deliver(state, message, dry_run, group=True)
+    else:
+        log.warning("Grup gangguan belum diatur (ATUR_GRUP_ALERT.bat) — laporan tutup dikirim ke nomor pemilik.")
+        deliver(state, message, dry_run)
+    state.setdefault("closing_sent", {})[slot] = datetime.now().strftime("%Y-%m-%d")
+    log.info(f"Laporan tutup operasional jam {slot} dikirim.")
     return message
 
 
@@ -492,6 +567,9 @@ def run_loop(dry_run: bool = False) -> None:
             poll(state, dry_run)
             if _report_due(state):
                 report(state, dry_run)
+            slot = closing_due(state)
+            if slot:
+                send_closing(state, slot, dry_run)
             slot = status_due(state)
             if slot:
                 send_status(state, slot, dry_run)
