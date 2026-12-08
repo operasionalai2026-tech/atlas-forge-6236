@@ -141,6 +141,9 @@ async function startSock() {
     logger,
     printQRInTerminal: false, // kita tangani sendiri (terminal + PNG)
     browser: ['Beverra Central', 'Chrome', '1.0'],
+    // Jangan tampil "online" terus: kalau online, WhatsApp di HP berhenti memberi notifikasi
+    // dan pesan terlihat seperti sudah dibaca. Bot tetap menerima & membalas pesan.
+    markOnlineOnConnect: false,
   });
 
   sock.ev.on('creds.update', saveCreds);
