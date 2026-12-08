@@ -74,6 +74,23 @@ Siapa yang boleh bertanya ke bot:
 - **Grup**: mention bot, lalu awali pertanyaan dengan `jaringan`, `internet`, atau `wifi`. Ini hanya berlaku
   di grup yang terdaftar di `MIKROTIK_WA_GROUPS` (ID grup bisa dilihat di http://127.0.0.1:4001/groups).
 
+### Info gangguan ke grup WhatsApp
+
+Klik dua kali **`ATUR_GRUP_ALERT.bat`**, pilih grup dari daftar, lalu pilih levelnya. Nomor **bot** harus
+sudah menjadi anggota grup itu, karena pesannya dikirim oleh bot.
+
+| Level | Yang dikirim ke grup |
+|-------|----------------------|
+| `kritis` (disarankan) | Internet putus, router tidak bisa dihubungi, link WAN/utama putus, tidak ada default route, lalu kabar saat normal kembali |
+| `semua` | Juga peringatan: CPU/RAM, ping jelek, bandwidth penuh, netwatch, failover, login gagal |
+
+Grup tidak menerima pengingat, laporan harian, data pemakai bandwidth, atau analisis AI. Semua itu tetap hanya
+untuk nomor `FONNTE_TARGET`. Pengaturannya disimpan di `MIKROTIK_WA_ALERT_GROUP` dan `MIKROTIK_WA_ALERT_GROUP_LEVEL`.
+
+Kalau internet putus total, komputer ini juga tidak bisa mengirim WhatsApp. Pesan disimpan di antrean, lalu
+terkirim ke grup begitu internet kembali, bersama kabar pulihnya. Gangguan sebagian (satu ISP putus tapi
+failover jalan, link ke cabang putus) langsung terkirim.
+
 Bot tanya-jawab juga **hanya bisa membaca**. Kalau diminta memblokir perangkat atau me-restart router,
 bot menjelaskan bahwa ia tidak bisa melakukannya dan memberikan perintah untuk dijalankan sendiri.
 

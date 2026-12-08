@@ -58,28 +58,60 @@ def save_state(state: dict) -> None:
 
 
 # ── kirim WhatsApp (daemon lokal → Fonnte, tanpa Node.js) ───────────────────
-def _send(message: str, dry_run: bool) -> bool:
+def _send(message: str, dry_run: bool, group: bool = False) -> bool:
     if dry_run:
-        print("\n" + "─" * 60 + "\n" + message + "\n" + "─" * 60)
+        tag = "[GRUP] " if group else ""
+        print("\n" + "─" * 60 + "\n" + tag + message + "\n" + "─" * 60)
         return True
+    if group:
+        from .notify import send_group
+        return send_group(message, config.ALERT_GROUP)
     from .notify import send_whatsapp
     return send_whatsapp(message)
 
 
-def deliver(state: dict, message: str | None, dry_run: bool) -> None:
+def deliver(state: dict, message: str | None, dry_run: bool, group: bool = False) -> None:
     """Kirim pesan; kalau gagal (mis. internet putus) simpan di outbox & coba lagi nanti."""
-    outbox = state.setdefault("outbox", [])
+    if group and not config.ALERT_GROUP:
+        return
+    outbox = state.setdefault("outbox_group" if group else "outbox", [])
     while outbox:
-        if not _send(outbox[0], dry_run):
+        if not _send(outbox[0], dry_run, group):
             break
         outbox.pop(0)
     if not message:
         return
-    if outbox or not _send(message, dry_run):
+    if outbox or not _send(message, dry_run, group):
         stamp = datetime.now().strftime("%d/%m %H:%M")
         outbox.append(f"(tertunda, dibuat {stamp})\n{message}")
         del outbox[:-OUTBOX_MAX]
-        log.warning(f"Pesan belum terkirim — disimpan di antrean ({len(outbox)}).")
+        log.warning(f"Pesan {'grup ' if group else ''}belum terkirim — disimpan di antrean ({len(outbox)}).")
+
+
+def _group_wants(severity: str) -> bool:
+    """Apakah gangguan dengan tingkat ini ikut dikabarkan ke grup WhatsApp?"""
+    if not config.ALERT_GROUP:
+        return False
+    if config.ALERT_GROUP_LEVEL == "semua":
+        return severity in ("kritis", "peringatan")
+    return severity == "kritis"
+
+
+def group_message(label: str, alerts: dict, recovered: dict, now: float) -> str | None:
+    """Pesan singkat untuk grup: hanya gangguan yang relevan dan kabar pulihnya."""
+    parts = []
+    down = [v for v in alerts.values() if _group_wants(v["severity"])]
+    if down:
+        lines = [f"🔴 *Info gangguan jaringan — {label}*"]
+        lines += [f"{SEV_ICON.get(v['severity'], '•')} {v['msg']}" for v in down]
+        lines += ["", "Sedang dicek. Info berikutnya dikirim saat sudah normal."]
+        parts.append("\n".join(lines))
+    up = [a for a in recovered.values() if _group_wants(a["severity"])]
+    if up:
+        lines = [f"✅ *Jaringan normal kembali — {label}*"]
+        lines += [f"• {a['msg']} (gangguan {_dur(now - a['since'])})" for a in up]
+        parts.append("\n".join(lines))
+    return "\n\n".join(parts) if parts else None
 
 
 # ── helpers ─────────────────────────────────────────────────────────────────
@@ -289,13 +321,15 @@ def poll(state: dict, dry_run: bool = False, snap: dict | None = None) -> dict:
 
     message = "\n\n".join(parts) if parts else None
     deliver(state, message, dry_run)
+    gmsg = group_message(label, alerts, recovered, now)
+    deliver(state, gmsg, dry_run, group=True)
     _accumulate_daily(state, snap, metrics)
 
     status = "OK" if not active else f"{len(active)} masalah aktif"
     log.info(f"[{label}] polling selesai — {status}; baru={len(new)} event={len(events)} "
              f"pulih={len(recovered)} pengingat={len(reminders)}")
     return {"issues": issues, "new": new, "events": events, "recovered": recovered,
-            "reminders": reminders, "message": message, "metrics": metrics}
+            "reminders": reminders, "message": message, "group_message": gmsg, "metrics": metrics}
 
 
 # ── laporan harian ──────────────────────────────────────────────────────────

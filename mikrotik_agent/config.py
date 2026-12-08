@@ -97,6 +97,12 @@ BW_USER     = _get("MIKROTIK_BW_USER", "bw-control")
 BW_PASSWORD = _get("MIKROTIK_BW_PASSWORD", "")
 BW_PIN      = _get("MIKROTIK_BW_PIN", "")
 # nomor yang boleh mengatur bandwidth (default: sama dgn penerima alert)
+# Grup WhatsApp yang ikut menerima info gangguan (dikirim lewat bot WhatsApp lokal).
+# Level: "kritis" = hanya gangguan besar (internet/router/link utama mati) + kabar pulihnya;
+#        "semua"  = juga peringatan (CPU tinggi, ping jelek, bandwidth penuh, dll).
+ALERT_GROUP = os.getenv("MIKROTIK_WA_ALERT_GROUP", "").strip()
+ALERT_GROUP_LEVEL = (os.getenv("MIKROTIK_WA_ALERT_GROUP_LEVEL", "kritis").strip().lower() or "kritis")
+
 BW_ALLOWED  = [n.replace("+", "").replace("-", "").replace(" ", "")
                for n in (_list("MIKROTIK_BW_ALLOWED") or _list("MIKROTIK_WA_ALLOWED") or _list("FONNTE_TARGET"))]
 BW_ALLOWED  = ["62" + n[1:] if n.startswith("0") else n for n in BW_ALLOWED]

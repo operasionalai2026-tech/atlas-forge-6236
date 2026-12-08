@@ -20,8 +20,8 @@ def _cfg(key: str, default: str = "") -> str:
     return (os.getenv(key) or default).strip()
 
 
-def _local_wa(message: str) -> bool:
-    group = _cfg("WA_GROUP_ID")
+def _local_wa(message: str, group: str | None = None) -> bool:
+    group = group or _cfg("WA_GROUP_ID")
     if not group:
         return False
     url = _cfg("WA_LOCAL_URL", "http://127.0.0.1:4001") + "/send"
@@ -69,3 +69,11 @@ def send_whatsapp(message: str) -> bool:
     if not _cfg("WA_GROUP_ID") and not (_cfg("FONNTE_TOKEN") and _cfg("FONNTE_TARGET")):
         log.warning("WhatsApp belum diatur (isi FONNTE_TOKEN + FONNTE_TARGET di file env).")
     return False
+
+
+def send_group(message: str, group: str) -> bool:
+    """Kirim ke grup WhatsApp lewat bot lokal (nomor bot harus anggota grup)."""
+    ok = _local_wa(message, group)
+    if ok:
+        log.info("Info gangguan terkirim ke grup WhatsApp.")
+    return ok

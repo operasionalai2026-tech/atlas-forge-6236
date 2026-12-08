@@ -168,10 +168,39 @@ def test_failover_and_wan_utilization():
     assert metrics["rates"]["ether1"]["rx_bps"] == pytest.approx(95_000_000, rel=0.01)
 
 
+def test_group_gets_only_outage_and_recovery(monkeypatch):
+    monkeypatch.setattr(config, "ALERT_GROUP", "120363000000000000@g.us")
+    monkeypatch.setattr(config, "ALERT_GROUP_LEVEL", "kritis")
+    sent = []
+    monkeypatch.setattr(agent, "_send", lambda m, d, g=False: (sent.append((g, m)) or True))
+    api, state = FakeApi(), {}
+    _poll(state, api, 0)
+    api.data[("system", "resource")][0]["cpu-load"] = 97      # peringatan → tidak ke grup
+    _poll(state, api, 60); r = _poll(state, api, 120)
+    assert "cpu_high" in r["new"] and r["group_message"] is None
+    api.iface("ether1")["running"] = False                     # WAN mati → kritis → ke grup
+    api.ping_loss = 100
+    _poll(state, api, 180); r = _poll(state, api, 240)
+    assert "Info gangguan" in r["group_message"] and "INTERNET PUTUS" in r["group_message"]
+    assert "CPU" not in r["group_message"]
+    _poll(state, api, 300)                                     # tidak ada pengingat ke grup
+    api.iface("ether1")["running"] = True
+    api.ping_loss = 0
+    r = _poll(state, api, 900)
+    assert "normal kembali" in r["group_message"]
+    group_msgs = [m for g, m in sent if g]
+    assert len(group_msgs) == 2
+
+    sent.clear()
+    monkeypatch.setattr(config, "ALERT_GROUP", "")             # grup belum diatur → tidak ada kiriman grup
+    agent.deliver(state, "x", dry_run=False, group=True)
+    assert sent == []
+
+
 def test_outbox_retries_when_send_fails(monkeypatch):
     sent = []
     results = iter([False, True, True])
-    monkeypatch.setattr(agent, "_send", lambda m, d: (sent.append(m) or next(results)))
+    monkeypatch.setattr(agent, "_send", lambda m, d, g=False: (sent.append(m) or next(results)))
     state = {}
     agent.deliver(state, "pesan 1", dry_run=False)
     assert len(state["outbox"]) == 1
