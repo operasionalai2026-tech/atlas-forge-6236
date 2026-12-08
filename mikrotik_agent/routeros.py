@@ -117,6 +117,32 @@ def _ping(api, target: str, count: int | None = None) -> dict:
 _CHANGE_RE = re.compile(r"\b(added|changed|removed|moved|enabled|disabled|config changed)\b.*\bby\b", re.I)
 
 
+def split_target(target: str) -> tuple[str, int | None]:
+    """'192.168.3.5:3389' → ('192.168.3.5', 3389); '192.168.3.5' → ('192.168.3.5', None)."""
+    t = str(target or "").strip()
+    if t.count(":") == 1:
+        host, port = t.split(":")
+        if port.isdigit():
+            return host.strip(), int(port)
+    return t, None
+
+
+def probe(api, target: str, count: int = 2) -> dict:
+    """Cek perangkat: 'IP' → ping DARI router; 'IP:PORT' → buka koneksi TCP dari komputer monitor
+    (untuk server Windows yang memblokir ping, mis. port Remote Desktop 3389)."""
+    host, port = split_target(target)
+    if port is None:
+        return {"ip": host, "port": None, **_ping(api, host, count)}
+    import socket
+    t0 = time.time()
+    try:
+        with socket.create_connection((host, port), timeout=3):
+            ms = round((time.time() - t0) * 1000, 1)
+        return {"ip": host, "port": port, "sent": 1, "received": 1, "loss_pct": 0.0, "avg_ms": ms}
+    except OSError:
+        return {"ip": host, "port": port, "sent": 1, "received": 0, "loss_pct": 100.0, "avg_ms": None}
+
+
 def collect(api) -> dict:
     """Kumpulkan snapshot. `api` = objek librouteros.Api (atau tiruan saat tes)."""
     snap: dict[str, Any] = {"ts": time.time(), "time": datetime.now().isoformat(timespec="seconds"), "errors": {}}
@@ -194,7 +220,7 @@ def collect(api) -> dict:
         return out
 
     def devices():
-        return {name: {"ip": ip, **_ping(api, ip, 2)} for name, ip in config.DEVICES.items()}
+        return {name: probe(api, target, 2) for name, target in config.DEVICES.items()}
 
     def dhcp_leases():
         rows = _rows(api, "ip", "dhcp-server", "lease")

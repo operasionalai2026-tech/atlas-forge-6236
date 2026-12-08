@@ -662,3 +662,15 @@ def test_audit_report_flags_risks():
     assert "chain INPUT" in joined and "telnet" in joined and "'admin'" in joined and "winbox bisa diakses" in joined
     assert "DNS menerima" in joined and "FastTrack AKTIF" in text and "Hanya 1 jalur" in joined
     assert "rahasia123" not in text and "rah***" in text
+
+
+def test_server_monitored_by_tcp_port(monkeypatch):
+    import socket
+    srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(1)
+    port = srv.getsockname()[1]
+    monkeypatch.setattr(config, "DEVICES", {"Server 5": f"127.0.0.1:{port}", "Server 6": "127.0.0.1:1"})
+    api, state = FakeApi(), {}
+    _poll(state, api, 0); r = _poll(state, api, 60)
+    assert set(k for k in r["new"] if k.startswith("device_down")) == {"device_down:Server 6"}
+    assert "port 1 tidak bisa dihubungi" in r["message"]
+    srv.close()

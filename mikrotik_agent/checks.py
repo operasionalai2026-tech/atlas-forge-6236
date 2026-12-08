@@ -146,9 +146,12 @@ def evaluate(snap: dict, state: dict) -> tuple[dict, dict]:
     # ── Perangkat yang dipantau (AP, switch, server) ─────────────────────
     for name, d in (snap.get("devices") or {}).items():
         if d.get("sent") and not d.get("received"):
-            _issue(issues, f"device_down:{name}", "kritis",
-                   f"Perangkat {name} ({d.get('ip')}) MATI: tidak membalas ping dari router. "
-                   f"Cek listrik/adaptor dan kabel LAN-nya.")
+            if d.get("port"):
+                why = (f"port {d['port']} tidak bisa dihubungi dari komputer monitor. "
+                       "Cek server menyala, kabel LAN, dan layanannya (mis. Remote Desktop).")
+            else:
+                why = "tidak membalas ping dari router. Cek listrik/adaptor dan kabel LAN-nya."
+            _issue(issues, f"device_down:{name}", "kritis", f"Perangkat {name} ({d.get('ip')}) MATI: {why}")
 
     # ── Default route ─────────────────────────────────────────────────────
     routes = snap.get("default_routes")

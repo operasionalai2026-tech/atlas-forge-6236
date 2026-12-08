@@ -191,12 +191,13 @@ def _known(api) -> list[dict]:
     """Lease DHCP + perangkat yang dipantau (MIKROTIK_DEVICES, bisa ber-IP statis)."""
     leases = _leases(api) if api is not None else []
     by_ip = {d["ip"]: d for d in leases}
-    for name, ip in config.DEVICES.items():
+    for name, target in config.DEVICES.items():
+        ip, _port = routeros.split_target(target)
         if ip in by_ip:
-            by_ip[ip].update(name=name, monitored=True)
+            by_ip[ip].update(name=name, monitored=True, target=target)
         else:
             leases.append({"ip": ip, "name": name, "mac": None, "status": None, "last_seen": None,
-                           "host": None, "monitored": True})
+                           "host": None, "monitored": True, "target": target})
     return leases
 
 
@@ -592,9 +593,10 @@ def ans_device(api, snap: dict, text: str, devs: list[dict], intent: str | None)
     daily = (agent.load_state().get("daily") or {}).get("devices", {}).get(ip)
     status = {"bound": "🟢 terhubung", "waiting": "⚪ tidak terhubung"}.get(d.get("status"), "❔ tidak tercatat di DHCP")
     if d.get("monitored"):
-        p = routeros._ping(api, ip, 3)
-        status = (f"🟢 menyala (ping {p['avg_ms']:.0f} ms)" if p.get("received") and p.get("avg_ms") is not None
-                  else "🟢 menyala" if p.get("received") else "🔴 MATI / tidak membalas ping")
+        p = routeros.probe(api, d.get("target") or ip, 3)
+        how = f"port {p['port']}" if p.get("port") else "ping"
+        status = (f"🟢 menyala ({how} {p['avg_ms']:.0f} ms)" if p.get("received") and p.get("avg_ms") is not None
+                  else "🟢 menyala" if p.get("received") else f"🔴 MATI / tidak membalas ({how})")
     lines = [f"💻 *{d['name']}*", f"IP {ip}" + (f" · MAC {d['mac']}" if d.get("mac") else "") + f" · {status}"]
     if d.get("last_seen"):
         lines.append(f"Terakhir terlihat: {d['last_seen']} lalu")

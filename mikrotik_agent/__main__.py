@@ -75,8 +75,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.ping is not None:
         from . import routeros
-        r = agent.with_router(lambda api: routeros._ping(api, args.ping, 3))
-        print(f"{r['received']}/{r['sent']} balas, rata-rata {r['avg_ms'] if r['avg_ms'] is not None else '-'} ms")
+        r = agent.with_router(lambda api: routeros.probe(api, args.ping, 3))
+        how = f"port {r['port']} dari komputer ini" if r.get("port") else "ping dari router"
+        print(f"{how}: {r['received']}/{r['sent']} balas, {r['avg_ms'] if r['avg_ms'] is not None else '-'} ms")
         return 0 if r["received"] else 1
 
     if args.audit:

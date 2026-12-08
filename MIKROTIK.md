@@ -123,6 +123,11 @@ Klik dua kali **`PANTAU_PERANGKAT.bat`**, lalu tambahkan nama dan IP perangkat (
 tidak membalas, alert 🔴 dikirim (juga ke grup gangguan), lalu kabar saat menyala lagi. Pengaturannya
 disimpan di `MIKROTIK_DEVICES=BVR LT 1=192.168.3.5;BVR LT 2=192.168.3.6`.
 
+Server/PC Windows biasanya memblokir ping. Untuk perangkat seperti itu, isi port saat ditanya (mis. `3389`
+= Remote Desktop): agent membuka koneksi TCP dari komputer monitor ke `IP:port`, contoh
+`MIKROTIK_DEVICES=Server 5=192.168.3.5:3389;BVR LT 1=192.168.3.245`. Menu **[3]** menambah banyak server
+sekaligus dari rentang IP.
+
 Bot juga bisa ditanya: `BVR LT 1 gimana?`, dan `status` menampilkan semua perangkat yang dipantau.
 
 Batasannya: agent hanya tahu hidup/mati (dan waktu ping). Jumlah klien WiFi atau kekuatan sinyal hanya bisa

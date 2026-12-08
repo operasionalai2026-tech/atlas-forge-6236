@@ -43,6 +43,7 @@ while ($true) {
     Write-Host ''
     Write-Host '  [1] Tambah perangkat'
     Write-Host '  [2] Hapus perangkat'
+    Write-Host '  [3] Tambah banyak server/PC sekaligus (rentang IP, contoh 192.168.3.5 - 10)'
     Write-Host '  [0] Selesai'
     $m = (Read-Host 'Pilihan').Trim()
 
@@ -66,13 +67,16 @@ while ($true) {
         }
         if (-not $saran) { $saran = '192.168.3.' }
         $ip = TanyaIP "IP $nama" $saran
-        Info "Mengetes ping dari router ke $ip ..."
+        Info 'Cara cek: Enter = ping (AP/switch/CCTV). Untuk server/PC Windows ketik 3389 (port Remote Desktop).'
+        $port = (Read-Host 'Port (Enter = ping)').Trim()
+        if ($port -match '^\d{1,5}$') { $ip = "${ip}:$port" }
+        Info "Mengetes $ip ..."
         & $py -m mikrotik_agent --ping $ip
         if ($LASTEXITCODE -eq 0) {
-            Ok "$nama membalas ping"
+            Ok "$nama membalas"
         } else {
-            Peringatan "$nama TIDAK membalas ping. Bisa karena IP salah, alat mati, atau ping diblokir di alat itu."
-            if (-not (YaTidak 'Tetap tambahkan? (kalau ping diblokir, agent akan selalu mengira alat ini mati)')) { continue }
+            Peringatan "$nama TIDAK membalas. Bisa karena IP salah, alat mati, ping diblokir, atau layanan di port itu belum aktif."
+            if (-not (YaTidak 'Tetap tambahkan? (agent akan mengira alat ini mati sampai bisa dihubungi)')) { continue }
         }
         $daftar[$nama] = $ip
         $ubah = $true
@@ -88,6 +92,30 @@ while ($true) {
             $ubah = $true
             Ok "$k dihapus dari pemantauan"
         } else { Peringatan '  Nomor tidak ada di daftar.' }
+    }
+    elseif ($m -eq '3') {
+        $awal = TanyaIP 'IP pertama' '192.168.3.5'
+        $oktet = $awal.Split('.')
+        $akhir = 0
+        while ($true) {
+            $a = (Tanya "Angka terakhir IP penutup (contoh 10 untuk $($oktet[0]).$($oktet[1]).$($oktet[2]).10)" '10').Trim()
+            if ($a -match '^\d{1,3}$' -and [int]$a -ge [int]$oktet[3] -and [int]$a -le 254) { $akhir = [int]$a; break }
+            Peringatan "  Ketik angka antara $($oktet[3]) dan 254."
+        }
+        $awalan = (Tanya 'Awalan nama' 'Server').Trim()
+        if ($awalan -match '[;=]') { $awalan = 'Server' }
+        $port = (Tanya 'Port yang dicek (3389 = Remote Desktop Windows, ketik ping untuk ping)' '3389').Trim()
+        for ($i = [int]$oktet[3]; $i -le $akhir; $i++) {
+            $ip = "$($oktet[0]).$($oktet[1]).$($oktet[2]).$i"
+            $target = if ($port -match '^\d{1,5}$') { "${ip}:$port" } else { $ip }
+            $nama = "$awalan $i"
+            & $py -m mikrotik_agent --ping $target | Out-Null
+            if ($LASTEXITCODE -eq 0) { Ok "$nama ($target) membalas" }
+            else { Peringatan "$nama ($target) TIDAK membalas - tetap ditambahkan, cek server ini." }
+            $daftar[$nama] = $target
+            $ubah = $true
+        }
+        Info 'Nama bisa diganti nanti: hapus lalu tambah lagi dengan nama yang Anda mau.'
     }
     elseif ($m -eq '0' -or $m -eq '') { break }
 }
