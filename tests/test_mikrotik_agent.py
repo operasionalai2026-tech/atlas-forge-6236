@@ -32,13 +32,14 @@ class FakeApi:
         }
         self.ping_loss = 0
         self.ping_rtt = "12ms345us"
+        self.dead = set()  # alamat yang tidak membalas ping
 
     def path(self, *p):
         return copy.deepcopy(self.data[p])
 
     def __call__(self, cmd, **kw):
         assert cmd == "/ping"
-        recv = 0 if self.ping_loss >= 100 else 4
+        recv = 0 if self.ping_loss >= 100 or kw["address"] in self.dead else 4
         return [{"seq": 0, "host": kw["address"]},
                 {"sent": 4, "received": recv, "packet-loss": self.ping_loss, "avg-rtt": self.ping_rtt}]
 
@@ -480,3 +481,23 @@ def test_smart_stays_silent_on_chatter(smart_env):
         assert ask.answer(chat) == "", chat
     assert "belum paham" in ask.answer("apakah besok hujan?")
     assert "Halo" in ask.answer("halo")
+
+
+def test_monitored_device_tplink_down_and_question(smart_env, monkeypatch):
+    ask, smart, api = smart_env
+    monkeypatch.setattr(config, "DEVICES", {"BVR LT 1": "192.168.3.5", "BVR LT 2": "192.168.3.6"})
+    monkeypatch.setattr(config, "ALERT_GROUP", "123@g.us")
+    state = {}
+    _poll(state, api, 0)
+    api.dead.add("192.168.3.5")
+    assert _poll(state, api, 60)["message"] is None          # tunggu konfirmasi
+    r = _poll(state, api, 120)
+    assert "device_down:BVR LT 1" in r["new"]
+    assert "BVR LT 1 (192.168.3.5) MATI" in r["message"] and "BVR LT 1" in r["group_message"]
+    a = ask.answer("BVR LT 1 gimana?")
+    assert "*BVR LT 1*" in a and "MATI" in a
+    assert "*BVR LT 2*" in ask.answer("bvr lt 2") and "menyala" in ask.answer("bvr lt 2")
+    s = ask.answer("internet aman?")
+    assert "BVR LT 1 🔴" in s and "BVR LT 2 ✅" in s
+    api.dead.clear()
+    assert "device_down:BVR LT 1" in _poll(state, api, 180)["recovered"]

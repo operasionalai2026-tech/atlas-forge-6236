@@ -68,6 +68,19 @@ TEMP_C          = _int("MIKROTIK_TEMP_C", 70)
 LOGIN_FAIL_MAX  = _int("MIKROTIK_LOGIN_FAIL_MAX", 5)      # login gagal per polling
 
 # Interface yang WAJIB up. Kosong = otomatis: interface yang pernah terlihat up.
+# Perangkat lain yang dipantau hidup/matinya lewat ping DARI router (AP TP-Link, switch, server, CCTV...).
+# Format: Nama=IP;Nama lain=IP   contoh: BVR LT 1=192.168.3.5;BVR LT 2=192.168.3.6
+def _devices() -> dict[str, str]:
+    out: dict[str, str] = {}
+    for part in (_get("MIKROTIK_DEVICES") or "").split(";"):
+        name, sep, ip = part.rpartition("=")
+        if sep and name.strip() and ip.strip():
+            out[name.strip()] = ip.strip()
+    return out
+
+
+DEVICES = _devices()
+
 WATCH_INTERFACES = _list("MIKROTIK_WATCH_INTERFACES")
 # Interface yang diabaikan (mis. port kosong yang kadang dicolok).
 IGNORE_INTERFACES = _list("MIKROTIK_IGNORE_INTERFACES")

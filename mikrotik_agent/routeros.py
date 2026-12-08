@@ -189,6 +189,9 @@ def collect(api) -> dict:
                             "comment": r.get("comment")})
         return out
 
+    def devices():
+        return {name: {"ip": ip, **_ping(api, ip, 2)} for name, ip in config.DEVICES.items()}
+
     def dhcp_leases():
         rows = _rows(api, "ip", "dhcp-server", "lease")
         return {"total": len(rows), "bound": sum(1 for r in rows if r.get("status") == "bound")}
@@ -211,6 +214,8 @@ def collect(api) -> dict:
     section("netwatch", netwatch)
     section("default_routes", default_routes)
     section("dhcp", dhcp_leases)
+    if config.DEVICES:
+        section("devices", devices)
     section("logs", login_logs)
     return snap
 

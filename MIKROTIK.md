@@ -91,6 +91,21 @@ Kalau internet putus total, komputer ini juga tidak bisa mengirim WhatsApp. Pesa
 terkirim ke grup begitu internet kembali, bersama kabar pulihnya. Gangguan sebagian (satu ISP putus tapi
 failover jalan, link ke cabang putus) langsung terkirim.
 
+### Pantau perangkat lain (AP TP-Link, switch, server, CCTV)
+
+Klik dua kali **`PANTAU_PERANGKAT.bat`**, lalu tambahkan nama dan IP perangkat (contoh: `BVR LT 1` →
+`192.168.3.5`). Agent mem-ping perangkat itu **dari router** setiap polling. Kalau 2 kali berturut-turut
+tidak membalas, alert 🔴 dikirim (juga ke grup gangguan), lalu kabar saat menyala lagi. Pengaturannya
+disimpan di `MIKROTIK_DEVICES=BVR LT 1=192.168.3.5;BVR LT 2=192.168.3.6`.
+
+Bot juga bisa ditanya: `BVR LT 1 gimana?`, dan `status` menampilkan semua perangkat yang dipantau.
+
+Batasannya: agent hanya tahu hidup/mati (dan waktu ping). Jumlah klien WiFi atau kekuatan sinyal hanya bisa
+dibaca dari TP-Link seri Omada (lewat Omada Controller) atau yang mendukung SNMP. Kalau TP-Link dipasang
+dalam **mode Router** (kabel MikroTik masuk ke port WAN TP-Link), semua perangkat di belakangnya terlihat
+sebagai satu IP, jadi data per perangkat dan `#bw` tidak bisa membedakan mereka. Pakai **mode Access Point**
+supaya setiap HP/laptop terlihat sendiri-sendiri.
+
 ### Tanya pakai bahasa sehari-hari (tanpa AI)
 
 Bot memahami pertanyaan biasa tanpa API key dan tanpa biaya. Semuanya diproses di komputer ini

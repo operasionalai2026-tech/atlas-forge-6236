@@ -176,6 +176,28 @@ def _leases(api) -> list[dict]:
     return out
 
 
+def _known(api) -> list[dict]:
+    """Lease DHCP + perangkat yang dipantau (MIKROTIK_DEVICES, bisa ber-IP statis)."""
+    leases = _leases(api) if api is not None else []
+    by_ip = {d["ip"]: d for d in leases}
+    for name, ip in config.DEVICES.items():
+        if ip in by_ip:
+            by_ip[ip].update(name=name, monitored=True)
+        else:
+            leases.append({"ip": ip, "name": name, "mac": None, "status": None, "last_seen": None,
+                           "host": None, "monitored": True})
+    return leases
+
+
+def _norm(s: str) -> str:
+    return " ".join(re.split(r"[^a-z0-9]+", (s or "").lower())).strip()
+
+
+def mentions_monitored(text: str) -> bool:
+    q = f" {_norm(text)} "
+    return any(f" {_norm(n)} " in q for n in config.DEVICES)
+
+
 def _name_words(s: str) -> set[str]:
     return {w for w in re.split(r"[^a-z0-9]+", (s or "").lower()) if len(w) >= 3}
 
@@ -186,6 +208,11 @@ def match_devices(text: str, leases: list[dict]) -> list[dict]:
     if ips:
         return [d for d in leases if d["ip"] in ips] or [{"ip": ip, "name": ip, "mac": None, "status": None,
                                                            "last_seen": None, "host": None} for ip in ips]
+    q = f" {_norm(text)} "
+    exact = [d for d in leases if len(_norm(d["name"])) >= 3 and f" {_norm(d['name'])} " in q]
+    if exact:  # nama lengkap disebut, mis. "BVR LT 1" → pasti perangkat itu
+        longest = max(len(_norm(d["name"])) for d in exact)
+        return [d for d in exact if len(_norm(d["name"])) == longest]
     intent_words = {w for d in INTENTS.values() for w in d} | set(SYN) | set(SYN.values()) | STOP | GREET
     words = [w for w in re.split(r"[^a-z0-9]+", (text or "").lower()) if len(w) >= 3]
     words = [_stem(w) for w in words if _stem(w) not in intent_words]
@@ -328,6 +355,10 @@ def ans_diagnosa(api, snap: dict, text: str) -> str:
         if k.startswith("iface_down:"):
             sebab.append(f"🔴 {v['msg']} Kabel/port itu tidak tersambung.")
             saran.append(f"Cek kabel di port {k.split(':', 1)[1]} dan perangkat di ujungnya (modem/switch/AP).")
+    for k, v in issues.items():
+        if k.startswith("device_down:"):
+            sebab.append(f"🔴 {v['msg']}")
+            saran.append(f"Cek {k.split(':', 1)[1]}: lampu menyala? Cabut-colok adaptornya, cek kabel LAN ke switch/MikroTik.")
     if "no_default_route" in issues:
         sebab.append("🔴 Router tidak punya jalur ke internet (default route tidak aktif).")
         saran.append("Cek koneksi PPPoE/DHCP client ke ISP di router.")
@@ -382,6 +413,8 @@ def ans_status(api, snap: dict, text: str) -> str:
               f"🖥️ CPU {res.get('cpu_load') or 0:.0f}% · RAM sisa {res.get('mem_free_pct') or 0:.0f}% · nyala {res.get('uptime')}"]
     if snap.get("dhcp"):
         lines.append(f"📱 Perangkat terhubung: {snap['dhcp']['bound']}")
+    if snap.get("devices"):
+        lines.append("📶 " + " · ".join(f"{n} {'✅' if d.get('received') else '🔴'}" for n, d in snap["devices"].items()))
     return "\n".join(lines)
 
 
@@ -547,6 +580,10 @@ def ans_device(api, snap: dict, text: str, devs: list[dict], intent: str | None)
     ip = d["ip"]
     daily = (agent.load_state().get("daily") or {}).get("devices", {}).get(ip)
     status = {"bound": "🟢 terhubung", "waiting": "⚪ tidak terhubung"}.get(d.get("status"), "❔ tidak tercatat di DHCP")
+    if d.get("monitored"):
+        p = routeros._ping(api, ip, 3)
+        status = (f"🟢 menyala (ping {p['avg_ms']:.0f} ms)" if p.get("received") and p.get("avg_ms") is not None
+                  else "🟢 menyala" if p.get("received") else "🔴 MATI / tidak membalas ping")
     lines = [f"💻 *{d['name']}*", f"IP {ip}" + (f" · MAC {d['mac']}" if d.get("mac") else "") + f" · {status}"]
     if d.get("last_seen"):
         lines.append(f"Terakhir terlihat: {d['last_seen']} lalu")
@@ -560,7 +597,7 @@ def ans_device(api, snap: dict, text: str, devs: list[dict], intent: str | None)
     lines.append(f"Batas bandwidth: {lim}" if lim else "Batas bandwidth: tidak dibatasi")
     if intent == "batas":
         lines.append(f"Untuk mengubah: #bw PIN batas {ip} 2M/5M  (atau #bw PIN hapus {ip})")
-    if intent in ("ping", "diagnosa", None) and d.get("status") == "bound":
+    if intent in ("ping", "diagnosa", None) and d.get("status") == "bound" and not d.get("monitored"):
         p = routeros._ping(api, ip, 3)
         lines.append(f"Ping dari router: {p['avg_ms']:.0f} ms" if p.get("received") and p.get("avg_ms") is not None
                      else "Ping dari router: tidak membalas (bisa karena firewall perangkat).")
@@ -599,7 +636,7 @@ def answer(text: str) -> str:
         if "terimakasih" in toks:
             return "Sama-sama 🙏"
         return "Halo 👋 Saya asisten jaringan. Tanya saja, misalnya:\n" + EXAMPLES
-    has_ip = bool(IP_RE.search(q))
+    has_ip = bool(IP_RE.search(q)) or mentions_monitored(q)
     names = _leftover(q)
     if intent is None:
         # tanpa kata kunci: hanya cek nama perangkat bila jelas ditanyakan / pesan sangat pendek,
@@ -616,7 +653,7 @@ def answer(text: str) -> str:
 
     def run(api):
         if want_device:
-            devs = match_devices(q, _leases(api))
+            devs = match_devices(q, _known(api))
             if devs:
                 return ans_device(api, {}, q, devs, intent)
         if intent is None:

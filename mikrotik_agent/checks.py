@@ -141,6 +141,13 @@ def evaluate(snap: dict, state: dict) -> tuple[dict, dict]:
             label = f"{nw['host']} ({nw['comment']})" if nw.get("comment") else nw["host"]
             _issue(issues, f"netwatch:{nw['host']}", "peringatan", f"Netwatch: host {label} DOWN.")
 
+    # ── Perangkat yang dipantau (AP, switch, server) ─────────────────────
+    for name, d in (snap.get("devices") or {}).items():
+        if d.get("sent") and not d.get("received"):
+            _issue(issues, f"device_down:{name}", "kritis",
+                   f"Perangkat {name} ({d.get('ip')}) MATI: tidak membalas ping dari router. "
+                   f"Cek listrik/adaptor dan kabel LAN-nya.")
+
     # ── Default route ─────────────────────────────────────────────────────
     routes = snap.get("default_routes")
     if config.CHECK_DEFAULT_ROUTE and routes is not None and routes:

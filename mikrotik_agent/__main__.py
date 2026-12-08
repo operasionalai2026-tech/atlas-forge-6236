@@ -6,6 +6,8 @@
                                            + laporan harian jam MIKROTIK_REPORT_TIME)
   python -m mikrotik_agent --report        kirim laporan harian sekarang
   python -m mikrotik_agent --ask "kenapa internet lambat?"   tanya-jawab (sama seperti lewat WhatsApp)
+  python -m mikrotik_agent --cari BVR      cari perangkat di DHCP router
+  python -m mikrotik_agent --ping 192.168.3.5   ping dari router
   tambahkan --dry-run untuk mencetak pesan ke layar, bukan ke WhatsApp
 """
 from __future__ import annotations
@@ -27,6 +29,8 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--report", action="store_true", help="kirim laporan harian sekarang")
     mode.add_argument("--ask", metavar="PERTANYAAN", help="tanya kondisi jaringan (AI bila ada API key)")
     mode.add_argument("--bw-test", action="store_true", help="uji user router untuk atur bandwidth")
+    mode.add_argument("--cari", metavar="KATA", help="cari perangkat di DHCP router (nama/IP/MAC)")
+    mode.add_argument("--ping", metavar="ALAMAT", help="ping sebuah alamat dari router")
     mode.add_argument("--reset", action="store_true", help="hapus state (baseline interface, riwayat)")
     ap.add_argument("--dry-run", action="store_true", help="cetak pesan ke layar, jangan kirim WhatsApp")
     args = ap.parse_args(argv)
@@ -57,6 +61,19 @@ def main(argv: list[str] | None = None) -> int:
         from . import ask
         print(ask.answer(args.ask) or "(tidak ada balasan — bukan perintah yang dikenal)")
         return 0
+
+    if args.cari is not None:
+        from . import routeros
+        rows = agent.with_router(lambda api: routeros.find_devices(api, args.cari))
+        for r in rows:
+            print(f"{r['ip']}|{r.get('comment') or r.get('host_name') or '-'}|{r.get('mac')}|{r.get('status')}")
+        return 0 if rows else 1
+
+    if args.ping is not None:
+        from . import routeros
+        r = agent.with_router(lambda api: routeros._ping(api, args.ping, 3))
+        print(f"{r['received']}/{r['sent']} balas, rata-rata {r['avg_ms'] if r['avg_ms'] is not None else '-'} ms")
+        return 0 if r["received"] else 1
 
     if args.bw_test:
         from . import bandwidth
