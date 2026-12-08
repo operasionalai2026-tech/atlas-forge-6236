@@ -34,6 +34,7 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--ping", metavar="ALAMAT", help="ping sebuah alamat dari router")
     mode.add_argument("--backup", action="store_true", help="backup konfigurasi router sekarang (SSH)")
     mode.add_argument("--bulanan", action="store_true", help="tampilkan laporan ISP bulan ini")
+    mode.add_argument("--audit", action="store_true", help="ringkasan konfigurasi router + cek keamanan")
     mode.add_argument("--reset", action="store_true", help="hapus state (baseline interface, riwayat)")
     ap.add_argument("--dry-run", action="store_true", help="cetak pesan ke layar, jangan kirim WhatsApp")
     args = ap.parse_args(argv)
@@ -77,6 +78,16 @@ def main(argv: list[str] | None = None) -> int:
         r = agent.with_router(lambda api: routeros._ping(api, args.ping, 3))
         print(f"{r['received']}/{r['sent']} balas, rata-rata {r['avg_ms'] if r['avg_ms'] is not None else '-'} ms")
         return 0 if r["received"] else 1
+
+    if args.audit:
+        from . import audit
+        text, _ = agent.with_router(audit.build_report)
+        path = os.path.join(config._HERE, "laporan_konfigurasi.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        print(text)
+        print(f"Disimpan di: {path}")
+        return 0
 
     if args.backup:
         from . import backup

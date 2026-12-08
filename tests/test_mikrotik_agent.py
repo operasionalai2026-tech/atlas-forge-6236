@@ -642,3 +642,23 @@ def test_offer_when_wan_full(bw):
     small = [{"ip": "192.168.3.40", "name": "HP", "down_bps": 10e6, "up_bps": 0}]
     assert agent._make_offers({}, [], {"wan_util:ether1": {}}, {"top_devices": small}) == []
     assert agent._make_offers({}, [], {"wan_util:ether1": {}}, {"top_devices": top}) == []
+
+
+def test_audit_report_flags_risks():
+    from mikrotik_agent import audit
+    api = FakeApi()
+    api.data[("ip", "service")] = [{"name": "telnet", "port": "23", "disabled": False},
+                                   {"name": "winbox", "port": "8291", "disabled": False, "address": ""},
+                                   {"name": "api", "port": "8728", "disabled": False, "address": "192.168.3.0/24"}]
+    api.data[("user",)] = [{"name": "admin", "group": "full", "disabled": False},
+                           {"name": "ai-monitor", "group": "monitor", "address": "192.168.3.10/32"}]
+    api.data[("ip", "firewall", "filter")] = [{"chain": "forward", "action": "fasttrack-connection"}]
+    api.data[("ip", "firewall", "nat")] = [{"chain": "srcnat", "action": "masquerade", "out-interface": "ether1"}]
+    api.data[("ip", "dns")] = [{"servers": "8.8.8.8", "allow-remote-requests": True}]
+    api.data[("interface", "pppoe-client")] = [{"name": "pppoe-out1", "interface": "ether1", "user": "rahasia123@isp"}]
+    text, risks = audit.build_report(api)
+    assert "LAPORAN KONFIGURASI ROUTER RB-Kantor" in text and "7.15.2" in text
+    joined = "\n".join(risks)
+    assert "chain INPUT" in joined and "telnet" in joined and "'admin'" in joined and "winbox bisa diakses" in joined
+    assert "DNS menerima" in joined and "FastTrack AKTIF" in text and "Hanya 1 jalur" in joined
+    assert "rahasia123" not in text and "rah***" in text

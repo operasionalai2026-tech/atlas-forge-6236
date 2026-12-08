@@ -107,6 +107,15 @@ failover jalan, link ke cabang putus) langsung terkirim.
 Memulihkan backup: Winbox → Files → upload file `.rsc`, lalu Terminal: `/import file-name=router-xxxx.rsc`.
 Isi ulang password user/PPPoE/WiFi secara manual karena tidak ikut di-backup.
 
+### Cek konfigurasi & keamanan router
+
+Klik dua kali **`CEK_KONFIGURASI.bat`** (atau `python -m mikrotik_agent --audit`). Agent membaca router
+(hanya baca) lalu membuat `laporan_konfigurasi.txt`: sistem, interface, IP & route, DHCP & DNS, semua aturan
+firewall (filter/NAT/mangle/raw), queue, layanan & user, scheduler/script/netwatch. Di bagian atas ada
+**temuan keamanan** (🔴 penting, 🟠 sebaiknya diperbaiki, 🟡 saran), misalnya firewall input belum ada,
+user `admin` masih aktif, layanan terbuka dari mana saja, DNS terbuka, belum ada ISP cadangan/queue.
+Password tidak pernah ikut; nama user PPPoE disamarkan.
+
 ### Pantau perangkat lain (AP TP-Link, switch, server, CCTV)
 
 Klik dua kali **`PANTAU_PERANGKAT.bat`**, lalu tambahkan nama dan IP perangkat (contoh: `BVR LT 1` →
