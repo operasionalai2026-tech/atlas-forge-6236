@@ -248,6 +248,7 @@ WhatsApp memakai `WA_GROUP_ID` (daemon lokal `whatsapp/bot.js`) bila ada, lalu `
 | `MIKROTIK_INTERVAL` | `60` | jeda polling (detik) |
 | `MIKROTIK_CONFIRM_POLLS` | `2` | masalah harus muncul N polling berturut-turut sebelum alert |
 | `MIKROTIK_REMIND_MIN` | `60` | pengingat jika belum pulih (menit) |
+| `MIKROTIK_SEND_VIA_BOT` | `1` | alert & laporan dikirim **dari nomor bot** (whatsapp/bot.js) ke `FONNTE_TARGET`; Fonnte hanya cadangan bila bot tidak jalan. `0` = selalu lewat Fonnte |
 | `MIKROTIK_REPORT_TIME` | `07:00` | jam laporan harian (kosongkan untuk mematikan) |
 | `MIKROTIK_STATUS_TIMES` | `00-23` | laporan per jam ke `FONNTE_TARGET`: jumlah perangkat terhubung + peringkat pemakai terbanyak 1 jam terakhir. Rentang `07-21` = tiap jam 07:00–21:00, atau daftar `12:00,17:00`. Jadwal terlewat > 60 menit tidak dikirim. Kosongkan untuk mematikan |
 | `MIKROTIK_STATUS_GROUP` | `0` | `1` = laporan per jam juga dikirim ke grup gangguan |

@@ -59,7 +59,29 @@ def _fonnte(message: str) -> bool:
     return ok
 
 
+def _targets() -> list[str]:
+    out = []
+    for n in _cfg("FONNTE_TARGET").split(","):
+        n = "".join(ch for ch in n if ch.isdigit())
+        if n:
+            out.append("62" + n[1:] if n.startswith("0") else n)
+    return out
+
+
+def _via_bot(message: str) -> bool:
+    """Kirim chat pribadi DARI NOMOR BOT ke nomor penerima (FONNTE_TARGET)."""
+    if _cfg("MIKROTIK_SEND_VIA_BOT", "1").lower() in ("0", "false", "no", "tidak"):
+        return False
+    targets = _targets()
+    return bool(targets) and all(_local_wa(message, f"{n}@s.whatsapp.net") for n in targets)
+
+
 def send_whatsapp(message: str) -> bool:
+    # 1) lewat nomor bot (whatsapp/bot.js di PC ini) → pengirimnya nomor bot
+    if _via_bot(message):
+        log.info("WhatsApp terkirim dari nomor bot.")
+        return True
+    # 2) lama: grup WA_GROUP_ID lewat bot, 3) cadangan: Fonnte (pengirimnya device Fonnte)
     if _local_wa(message):
         log.info("WhatsApp terkirim via daemon lokal.")
         return True
