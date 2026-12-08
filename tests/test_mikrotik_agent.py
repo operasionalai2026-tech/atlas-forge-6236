@@ -76,7 +76,7 @@ def test_snapshot_parsing():
     assert snap["resource"]["mem_free_pct"] == pytest.approx(78.1)
     assert snap["ping"]["8.8.8.8"]["avg_ms"] == pytest.approx(12.3)
     assert snap["health"] == {"cpu-temperature": 48.0}
-    assert snap["dhcp"] == {"total": 3, "bound": 2}
+    assert snap["dhcp"]["total"] == 3 and snap["dhcp"]["bound"] == 2
 
 
 def test_healthy_router_sends_nothing():
@@ -539,3 +539,106 @@ def test_hourly_report_and_closing_report(monkeypatch):
     assert "Laporan tutup operasional" in msg and "Peringkat 10 pemakai terbanyak hari ini" in msg
     assert "memakai internet hari ini: *15*" in msg and "🥇 PC-24" in msg
     assert sent[-1] == (True, msg)                                         # ke grup
+
+
+# ── keamanan & kontrol: perangkat baru, perubahan setting, kuota, tawaran, bulanan ──
+def test_new_device_and_config_change_alerts():
+    api, state = FakeApi(), {}
+    api.data[("ip", "dhcp-server", "lease")] = [{"address": "192.168.3.25", "host-name": "Laptop-Budi",
+                                                  "mac-address": "aa:bb:cc:00:00:01", "status": "bound"}]
+    assert _poll(state, api, 0)["message"] is None                     # perangkat lama = baseline
+    api.data[("ip", "dhcp-server", "lease")].append({"address": "192.168.3.77", "host-name": "Redmi-Note",
+                                                      "mac-address": "aa:bb:cc:00:00:99", "status": "bound"})
+    api.data[("log",)] += [
+        {".id": "*11", "time": "10:05:00", "topics": "system,info",
+         "message": "filter rule added by winbox-3.40/tcp-msg(winbox):admin@192.168.3.5 (/ip firewall filter add)"},
+        {".id": "*12", "time": "10:05:10", "topics": "system,info",
+         "message": "simple queue added by api:bw-control@192.168.3.10/action:5 (/queue simple add)"},
+    ]
+    r = _poll(state, api, 60)
+    assert "Perangkat BARU" in r["message"] and "Redmi-Note (192.168.3.77" in r["message"]
+    assert "Pengaturan router DIUBAH" in r["message"] and "admin@192.168.3.5" in r["message"]
+    assert "bw-control" not in r["message"]                            # perubahan oleh bot tidak dilaporkan 2x
+    assert state["new_devices"][-1]["ip"] == "192.168.3.77"
+    assert _poll(state, api, 120)["message"] is None                   # tidak berulang
+
+
+def test_quota_alert_and_offer_accepted_with_code(bw, monkeypatch):
+    bandwidth, queues, used = bw
+    from mikrotik_agent import ask
+    monkeypatch.setattr(config, "QUOTA_GB", 10)
+    bandwidth._offers.clear(); bandwidth._offered.clear()
+    sent_dm = []
+    monkeypatch.setattr("mikrotik_agent.notify.send_dm_via_bot", lambda m, n: (sent_dm.append((m, n)) or True))
+    monkeypatch.setattr(agent, "_send", lambda m, d, g=False: True)
+    api = FakeApi()
+    state = {}
+    agent._daily(state, 1)["devices"]["192.168.3.25"] = [11e9, 1e8, "Laptop-Budi"]
+    snap = routeros.collect(api); snap["ts"] = 0
+    r = agent.poll(state, dry_run=False, snap=snap)
+    assert "quota:192.168.3.25" in r["events"] and "11.10 GB" in r["message"]
+    assert "chat pribadi dari nomor bot" in r["message"]
+    assert len(sent_dm) == 1 and sent_dm[0][1] == ["6281384832026"]
+    offer = sent_dm[0][0]
+    assert "Saran pembatasan" in offer and "↑2.0 Mbps ↓5.0 Mbps" in offer
+    code = next(c for c in bandwidth._offers)
+    assert ask.answer(f"ya {code}", ["6281372246963"]) == "" and len(queues) == 1   # nomor lain: diam, tidak berlaku
+    assert code in bandwidth._offers
+    assert ask.answer("ya 0000", ME) == ""                                           # kode asal: diam
+    reply = ask.answer(f"ya {code}", ME)
+    assert "✅" in reply and any(q["target"] == "192.168.3.25/32" for q in queues)
+    # 2x poll lagi: tidak ada alert/tawaran ulang di periode yang sama
+    snap = routeros.collect(api); snap["ts"] = 60
+    assert agent.poll(state, dry_run=False, snap=snap)["message"] is None and len(sent_dm) == 1
+
+
+def test_monthly_isp_report(monkeypatch):
+    from datetime import datetime as dt
+    api, state = FakeApi(), {}
+    _poll(state, api, dt(2026, 11, 10, 9, 0).timestamp())
+    api.ping_loss = 100
+    api.iface("ether1")["running"] = False
+    for i in range(1, 4):
+        _poll(state, api, dt(2026, 11, 10, 9, i).timestamp())
+    api.ping_loss = 0
+    api.iface("ether1")["running"] = True
+    _poll(state, api, dt(2026, 11, 10, 9, 20).timestamp())
+    mo = state["monthly"]["2026-11"]
+    assert mo["outages"] == 1 and mo["outage_min"] == 19 and mo["polls"] == 5 and mo["down_polls"] == 3
+    msg = agent.monthly_message("2026-11", mo, "RB-Kantor")
+    assert "November 2026" in msg and "Internet putus: *1x*" in msg and "40.00%" in msg
+    assert agent.monthly_due(state, dt(2026, 12, 1, 7, 0)) is None             # sebelum jam 08:00
+    assert agent.monthly_due(state, dt(2026, 12, 1, 8, 0)) == "2026-11"
+    state["monthly_sent"] = "2026-11"
+    assert agent.monthly_due(state, dt(2026, 12, 5, 8, 0)) is None
+
+
+def test_smart_security_questions(smart_env):
+    ask, smart, api = smart_env
+    import mikrotik_agent.agent as ag
+    st = {"new_devices": [{"mac": "AA", "ip": "192.168.3.77", "name": "Redmi-Note",
+                           "time": dt_now_iso()}],
+          "history": [{"key": "config_changed", "severity": "peringatan", "start": "2026-12-08T10:05",
+                       "msg": "⚙️ Pengaturan router DIUBAH: 10:05:00 filter rule added by admin"}],
+          "monthly": {}}
+    ag.load_state = lambda: st
+    assert "Redmi-Note — 192.168.3.77" in ask.answer("ada perangkat asing gak?")
+    assert "filter rule added by admin" in ask.answer("siapa yang ubah setting router?")
+    assert "Belum ada data" in ask.answer("laporan bulan ini")
+
+
+def dt_now_iso():
+    from datetime import datetime as dt
+    return dt.now().isoformat(timespec="minutes")
+
+
+def test_offer_when_wan_full(bw):
+    bandwidth, queues, used = bw
+    bandwidth._offers.clear(); bandwidth._offered.clear()
+    top = [{"ip": "192.168.3.25", "name": "Laptop-Budi", "down_bps": 70e6, "up_bps": 1e6}]
+    out = agent._make_offers({}, [], {"wan_util:ether1": {}}, {"top_devices": top})
+    assert len(out) == 1 and "70% kapasitas" in out[0]
+    # pemakai kecil (< 40%) tidak ditawari; IP yang sama tidak ditawari ulang dalam 60 menit
+    small = [{"ip": "192.168.3.40", "name": "HP", "down_bps": 10e6, "up_bps": 0}]
+    assert agent._make_offers({}, [], {"wan_util:ether1": {}}, {"top_devices": small}) == []
+    assert agent._make_offers({}, [], {"wan_util:ether1": {}}, {"top_devices": top}) == []

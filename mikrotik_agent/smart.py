@@ -49,7 +49,10 @@ SYN = {
     "processor": "cpu", "prosesor": "cpu", "load": "beban",
     "history": "riwayat", "log": "riwayat", "catatan": "riwayat", "rekap": "riwayat",
     "provider": "isp", "indihome": "isp", "biznet": "isp", "firstmedia": "isp", "myrepublic": "isp",
-    "iconnet": "isp", "starlink": "isp", "backup": "cadangan", "failover": "cadangan", "jalur": "cadangan",
+    "iconnet": "isp", "starlink": "isp", "failover": "cadangan", "jalur": "cadangan",
+    "config": "konfigurasi", "konfig": "konfigurasi", "setting": "pengaturan", "settingan": "pengaturan",
+    "mengubah": "ubah", "merubah": "ubah", "rubah": "ubah", "ganti": "ubah", "diganti": "diubah", "dirubah": "diubah",
+    "asing": "baru", "nyusup": "baru", "penyusup": "baru", "unknown": "baru", "bulanan": "bulan", "sla": "bulan",
     "hacker": "bobol", "hack": "bobol", "dibobol": "bobol", "keamanan": "bobol", "winbox": "login",
     "limit": "batas", "dibatasi": "batas", "pembatasan": "batas", "queue": "batas", "antrian": "batas",
     "ngecek": "cek", "check": "cek", "periksa": "cek", "tolong": "", "dong": "", "ya": "", "yah": "",
@@ -78,7 +81,11 @@ INTENTS: dict[str, dict[str, float]] = {
                  "kapan": 1, "putus": 1, "gangguan": 1, "berapa": 0.5, "kali": 1.5},
     "kecepatan": {"kecepatan": 4, "trafik": 4, "mbps": 3, "bandwidth": 1.5, "sekarang": 0.5, "upload": 1.5,
                   "download": 1},
-    "isp":      {"isp": 4, "cadangan": 4, "modem": 2, "gateway": 3, "pakai": 0.5, "lewat": 1},
+    "isp":      {"isp": 4, "cadangan": 4, "modem": 2, "gateway": 3, "pakai": 0.5, "lewat": 1, "backup": 1},
+    "baru":     {"baru": 4, "perangkat": 1, "masuk": 1.5, "kenal": 1.5},
+    "bulanan":  {"bulan": 4, "isp": 1, "putus": 0.5, "uptime": 0.5, "laporan": 1},
+    "konfigurasi": {"konfigurasi": 3, "pengaturan": 2.5, "backup": 3, "diubah": 3, "ubah": 2.5,
+                    "perubahan": 3, "router": 0.5},
     "login":    {"login": 4, "bobol": 4, "password": 2, "masuk": 1, "gagal": 1.5, "coba": 1},
     "batas":    {"batas": 4, "bw": 2, "dikurangi": 1},
     "ping":     {"ping": 4, "akses": 2, "buka": 1.5, "bisa": 0.5, "tidak": 0.5},
@@ -147,6 +154,10 @@ def classify(text: str) -> tuple[str | None, float, dict]:
         scores["ping"] += 3
     if "kemarin" in toks or "tadi" in toks:
         scores["riwayat"] += 1 if ("putus" in toks or "gangguan" in toks) else 0
+    if "bulan" in toks:
+        scores["bulanan"] += 2
+    if "backup" in toks and ("isp" in toks or "internet" in toks or "jalur" in (text or "").lower()):
+        scores["isp"] += 3
     if ("berapa" in toks or "jumlah" in toks) and "perangkat" in toks:
         scores["perangkat"] += 1
     if "sekarang" in toks and "siapa" in toks and ("boros" in toks or "bandwidth" in toks or "download" in toks):
@@ -604,18 +615,68 @@ def ans_device(api, snap: dict, text: str, devs: list[dict], intent: str | None)
     return "\n".join(lines)
 
 
+def ans_baru(api, snap: dict, text: str) -> str:
+    st = agent.load_state()
+    rows = st.get("new_devices") or []
+    if not config.NEW_DEVICE_ALERT:
+        return "Alert perangkat baru sedang dimatikan (MIKROTIK_NEW_DEVICE_ALERT=0)."
+    if not rows:
+        return "✅ Belum ada perangkat baru sejak pemantauan dimulai."
+    today = datetime.now().date().isoformat()
+    todays = [r for r in rows if str(r.get("time", "")).startswith(today)]
+    show, judul = (todays, "hari ini") if todays else (rows[-10:], "terakhir")
+    lines = [f"📱 *Perangkat baru {judul}: {len(show)}*"]
+    lines += [f"• {str(r.get('time', ''))[11:16] or str(r.get('time'))} {r.get('name') or 'tanpa nama'} — {r.get('ip')} (MAC {r.get('mac')})"
+              for r in show[-15:]]
+    lines.append("\nKalau ada yang tidak dikenal, ganti password WiFi atau blokir MAC-nya.")
+    return "\n".join(lines)
+
+
+def ans_bulanan(api, snap: dict, text: str) -> str:
+    st = agent.load_state()
+    months = st.get("monthly") or {}
+    toks = tokens(text)
+    now = datetime.now()
+    if "kemarin" in toks or "lalu" in (text or "").lower():
+        ym, partial = (now.replace(day=1) - timedelta(days=1)).strftime("%Y-%m"), False
+    else:
+        ym, partial = now.strftime("%Y-%m"), True
+    if ym not in months:
+        return "Belum ada data untuk bulan itu (pencatatan dimulai sejak fitur ini dipasang)."
+    return agent.monthly_message(ym, months[ym], st.get("identity") or config.HOST, partial=partial)
+
+
+def ans_konfigurasi(api, snap: dict, text: str) -> str:
+    st = agent.load_state()
+    lines = ["⚙️ *Pengaturan router*"]
+    if config.BACKUP_TIME:
+        last = st.get("backup_last")
+        lines.append(f"💾 Backup terakhir: {last.replace('T', ' ') if last else 'belum ada'} (otomatis tiap hari jam {config.BACKUP_TIME})")
+    else:
+        lines.append("💾 Backup otomatis belum aktif (jalankan AKTIFKAN_BACKUP.bat di komputer monitor).")
+    ch = [h for h in st.get("history") or [] if h.get("key") == "config_changed"][-5:]
+    if ch:
+        lines += ["", "*Perubahan pengaturan terakhir:*"] + [f"• {str(h['start']).replace('T', ' ')}: "
+                                                            f"{h['msg'].replace('⚙️ Pengaturan router DIUBAH: ', '')[:300]}" for h in ch]
+    else:
+        lines.append("✅ Tidak ada perubahan pengaturan yang tercatat.")
+    return "\n".join(lines)
+
+
 HANDLERS = {
     "diagnosa": ans_diagnosa, "status": ans_status, "top": ans_top, "kuota": ans_kuota,
     "perangkat": ans_perangkat, "uptime": ans_uptime, "resource": ans_resource, "riwayat": ans_riwayat,
     "kecepatan": ans_kecepatan, "isp": ans_isp, "login": ans_login, "batas": ans_batas, "ping": ans_ping,
+    "baru": ans_baru, "bulanan": ans_bulanan, "konfigurasi": ans_konfigurasi,
 }
-NO_ROUTER = {"kuota", "riwayat"}  # bisa dijawab dari catatan agent walau router tak terjangkau
+NO_ROUTER = {"kuota", "riwayat", "baru", "bulanan", "konfigurasi"}  # bisa dijawab dari catatan agent walau router tak terjangkau
 # niat yang menyebut perangkat tertentu → jawab per perangkat
 DEVICE_INTENTS = {None, "kuota", "top", "kecepatan", "diagnosa", "ping", "batas", "perangkat", "status"}
 
 EXAMPLES = ("• kenapa internet lemot?\n• internet aman?\n• siapa yang paling boros?\n• pemakaian hari ini\n"
             "• berapa perangkat yang konek?\n• laptop budi pakai berapa?\n• bisa buka youtube?\n"
-            "• tadi ada gangguan?\n• kapan router terakhir restart?")
+            "• tadi ada gangguan?\n• kapan router terakhir restart?\n• ada perangkat baru?\n"
+            "• laporan bulan ini\n• siapa yang ubah setting router?")
 
 
 def _leftover(text: str) -> list[str]:

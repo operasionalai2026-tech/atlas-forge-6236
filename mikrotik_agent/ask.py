@@ -143,6 +143,7 @@ Tanya pakai bahasa sehari-hari, contoh:
 • tadi ada gangguan? / kemarin ada putus?
 • kapan router terakhir restart? · cpu berapa?
 • pakai ISP mana? · ada yang coba login? · siapa yang dibatasi?
+• ada perangkat baru? · laporan bulan ini · siapa yang ubah setting router?
 Perintah singkat: *status*, *top*, *kuota*, *ping <alamat>*, *cari <nama>*
 • *#bw* — atur batas bandwidth (butuh PIN, ketik #bw untuk format)
 Obrolan biasa yang bukan pertanyaan jaringan tidak dibalas."""

@@ -113,6 +113,10 @@ def _ping(api, target: str, count: int | None = None) -> dict:
     }
 
 
+# log RouterOS saat pengaturan diubah, mis. "filter rule added by winbox-3.40/tcp-msg(winbox):admin@192.168.3.5"
+_CHANGE_RE = re.compile(r"\b(added|changed|removed|moved|enabled|disabled|config changed)\b.*\bby\b", re.I)
+
+
 def collect(api) -> dict:
     """Kumpulkan snapshot. `api` = objek librouteros.Api (atau tiruan saat tes)."""
     snap: dict[str, Any] = {"ts": time.time(), "time": datetime.now().isoformat(timespec="seconds"), "errors": {}}
@@ -194,7 +198,13 @@ def collect(api) -> dict:
 
     def dhcp_leases():
         rows = _rows(api, "ip", "dhcp-server", "lease")
-        return {"total": len(rows), "bound": sum(1 for r in rows if r.get("status") == "bound")}
+        macs = {}
+        for r in rows:
+            mac = str(r.get("active-mac-address") or r.get("mac-address") or "").upper()
+            if mac:
+                macs[mac] = {"ip": r.get("active-address") or r.get("address"),
+                             "name": r.get("comment") or r.get("host-name") or "", "status": r.get("status")}
+        return {"total": len(rows), "bound": sum(1 for r in rows if r.get("status") == "bound"), "macs": macs}
 
     def login_logs():
         entries = []
@@ -204,7 +214,8 @@ def collect(api) -> dict:
                             "topics": r.get("topics"), "message": msg})
         max_id = max((e["id"] for e in entries), default=-1)
         fails = [e for e in entries if "login failure" in e["message"].lower()]
-        return {"max_id": max_id, "fails": fails}
+        changes = [e for e in entries if _CHANGE_RE.search(e["message"])]
+        return {"max_id": max_id, "fails": fails, "changes": changes}
 
     section("identity", identity)
     section("resource", resource)

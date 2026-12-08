@@ -77,3 +77,11 @@ def send_group(message: str, group: str) -> bool:
     if ok:
         log.info("Info gangguan terkirim ke grup WhatsApp.")
     return ok
+
+
+def send_dm_via_bot(message: str, numbers: list[str]) -> bool:
+    """Kirim chat pribadi DARI NOMOR BOT (supaya balasan 'ya KODE' sampai ke bot)."""
+    ok = False
+    for n in numbers:
+        ok = _local_wa(message, f"{n}@s.whatsapp.net") or ok
+    return ok

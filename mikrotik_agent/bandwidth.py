@@ -49,6 +49,8 @@ Satuan: k (kbps), M (Mbps), G (Gbps). Setelah itu balas kode konfirmasi *ya XXXX
 _pending: dict[str, dict] = {}       # sender → perintah menunggu konfirmasi
 _fails: list[float] = []             # waktu PIN salah
 _locked_until = 0.0
+_offers: dict[str, dict] = {}        # kode → tawaran pembatasan dari agent (bukan dari perintah)
+_offered: dict[str, float] = {}      # ip → waktu terakhir ditawarkan (anti spam)
 
 
 # ── util ────────────────────────────────────────────────────────────────────
@@ -233,6 +235,60 @@ def _prepare(action: str, ip: str, up: int = 0, down: int = 0) -> tuple[dict | N
     return p, "\n".join(lines)
 
 
+# ── tawaran pembatasan dari agent (bandwidth penuh / kuota lewat) ──────────
+def offer(ip: str, reason: str, cooldown_min: int = 60) -> str | None:
+    """Siapkan tawaran membatasi `ip`. Kembalikan teks untuk dikirim ke pemilik, atau None.
+    Tidak mengubah apa pun: baru dijalankan kalau pemilik membalas "ya KODE" dari nomor yang diizinkan."""
+    if not (config.BW_OFFER and config.BW_ENABLED and config.BW_PASSWORD and config.BW_ALLOWED):
+        return None
+    now = time.time()
+    if now - _offered.get(ip, 0) < cooldown_min * 60:
+        return None
+    up_s, _, down_s = (config.BW_OFFER_RATE or "").partition("/")
+    up, down = parse_rate(up_s), parse_rate(down_s or up_s)
+    if not up or not down:
+        log.warning(f"MIKROTIK_BW_OFFER_RATE tidak valid: {config.BW_OFFER_RATE!r}")
+        return None
+    try:
+        p, text = _prepare("batas", ip, up, down)
+    except Exception as e:
+        log.warning(f"Tawaran batas {ip} gagal disiapkan: {e}")
+        return None
+    if p is None:
+        return None  # mis. sudah ada queue manual
+    for code, o in list(_offers.items()):
+        if o["ip"] == ip or now > o["expires"]:
+            _offers.pop(code, None)
+    p["expires"] = now + config.BW_OFFER_MIN * 60
+    _offers[p["code"]] = p
+    _offered[ip] = now
+    audit("agent", f"TAWARAN batas {ip} up={up} down={down} ({reason})")
+    text = text.replace("⚠️ *Konfirmasi atur bandwidth*", f"💡 *Saran pembatasan*\n{reason}")
+    text = re.sub(r"dalam \d+ menit", f"dalam {config.BW_OFFER_MIN} menit", text)
+    return text + "\nKalau diabaikan, tidak ada yang berubah."
+
+
+def _take_offer(m, from_ids, channel) -> str | None:
+    """Balasan 'ya KODE' / 'batal KODE' untuk tawaran agent."""
+    code = m.group(2)
+    o = _offers.get(code or "")
+    if not o or channel != "dm" or not _allowed(from_ids):
+        return None
+    sender = _sender_key(from_ids)
+    _offers.pop(code, None)
+    if time.time() > o["expires"]:
+        return "⌛ Tawaran sudah kedaluwarsa. Tidak ada yang diubah."
+    if m.group(1).lower() == "batal":
+        audit(sender, f"TAWARAN DITOLAK {o['ip']}")
+        return "👍 Tawaran dibatalkan. Tidak ada yang diubah."
+    try:
+        result = _apply(o)
+    except Exception as e:
+        result = f"❌ Gagal mengubah router: {type(e).__name__}: {str(e)[:150]}"
+    audit(sender, f"TAWARAN DITERIMA {o['action']} {o['ip']} up={o['up']} down={o['down']} → {result}")
+    return result
+
+
 # ── pintu masuk ─────────────────────────────────────────────────────────────
 def handle(text: str, from_ids=None, channel: str = "dm") -> str | None:
     """Kembalikan balasan, atau None kalau pesan BUKAN urusan modul ini."""
@@ -242,6 +298,10 @@ def handle(text: str, from_ids=None, channel: str = "dm") -> str | None:
 
     # 1) balasan konfirmasi — hanya berlaku kalau memang ada perintah yang menunggu
     m = re.fullmatch(r"(ya|batal)(?:\s+(\d{4}))?", msg, re.IGNORECASE)
+    if m and m.group(2) and m.group(2) in _offers and not (sender in _pending and _pending[sender]["code"] == m.group(2)):
+        r = _take_offer(m, from_ids, channel)
+        if r is not None:
+            return r
     if m and sender in _pending:
         p = _pending[sender]
         if time.time() > p["expires"]:

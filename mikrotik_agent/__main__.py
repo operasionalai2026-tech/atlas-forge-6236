@@ -16,6 +16,7 @@ import copy
 import json
 import os
 import sys
+from datetime import datetime
 
 from . import agent, checks, config
 
@@ -31,6 +32,8 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--bw-test", action="store_true", help="uji user router untuk atur bandwidth")
     mode.add_argument("--cari", metavar="KATA", help="cari perangkat di DHCP router (nama/IP/MAC)")
     mode.add_argument("--ping", metavar="ALAMAT", help="ping sebuah alamat dari router")
+    mode.add_argument("--backup", action="store_true", help="backup konfigurasi router sekarang (SSH)")
+    mode.add_argument("--bulanan", action="store_true", help="tampilkan laporan ISP bulan ini")
     mode.add_argument("--reset", action="store_true", help="hapus state (baseline interface, riwayat)")
     ap.add_argument("--dry-run", action="store_true", help="cetak pesan ke layar, jangan kirim WhatsApp")
     args = ap.parse_args(argv)
@@ -74,6 +77,20 @@ def main(argv: list[str] | None = None) -> int:
         r = agent.with_router(lambda api: routeros._ping(api, args.ping, 3))
         print(f"{r['received']}/{r['sent']} balas, rata-rata {r['avg_ms'] if r['avg_ms'] is not None else '-'} ms")
         return 0 if r["received"] else 1
+
+    if args.backup:
+        from . import backup
+        ok, msg = backup.run_backup()
+        print(("OK  " + (msg or "Backup tersimpan (tidak ada perubahan).")) if ok else "GAGAL: " + msg)
+        return 0 if ok else 1
+
+    if args.bulanan:
+        st = agent.load_state()
+        ym = datetime.now().strftime("%Y-%m")
+        mo = (st.get("monthly") or {}).get(ym)
+        print(agent.monthly_message(ym, mo, st.get("identity") or config.HOST, partial=True) if mo
+              else "Belum ada data bulan ini.")
+        return 0
 
     if args.bw_test:
         from . import bandwidth

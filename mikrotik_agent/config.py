@@ -76,6 +76,22 @@ TEMP_C          = _int("MIKROTIK_TEMP_C", 70)
 LOGIN_FAIL_MAX  = _int("MIKROTIK_LOGIN_FAIL_MAX", 5)      # login gagal per polling
 
 # Interface yang WAJIB up. Kosong = otomatis: interface yang pernah terlihat up.
+# Keamanan & kontrol pemakaian
+NEW_DEVICE_ALERT = _bool("MIKROTIK_NEW_DEVICE_ALERT", True)  # alert perangkat baru pertama kali masuk
+CONFIG_CHANGE_ALERT = _bool("MIKROTIK_CONFIG_CHANGE_ALERT", True)  # alert pengaturan router diubah
+QUOTA_GB = _float("MIKROTIK_QUOTA_GB", 10)                 # alert bila 1 perangkat > N GB/hari (0 = mati)
+BW_OFFER = _bool("MIKROTIK_BW_OFFER", True)                # tawarkan pembatasan (butuh balasan ya KODE)
+BW_OFFER_RATE = _get("MIKROTIK_BW_OFFER_RATE", "2M/5M")    # batas yang ditawarkan (upload/download)
+BW_OFFER_MIN = _int("MIKROTIK_BW_OFFER_MIN", 10)           # tawaran berlaku N menit
+BW_OFFER_SHARE_PCT = _int("MIKROTIK_BW_OFFER_SHARE", 40)   # tawarkan bila 1 perangkat makan >= N% WAN
+# Backup konfigurasi harian lewat SSH (user ai-monitor, hanya baca) → folder backups/
+BACKUP_TIME = _get("MIKROTIK_BACKUP_TIME", "")             # mis. "12:00"; kosong = mati
+BACKUP_KEEP = _int("MIKROTIK_BACKUP_KEEP", 60)             # simpan N file terakhir
+SSH_PORT = _int("MIKROTIK_SSH_PORT", 22)
+BACKUP_DIR = os.path.join(_HERE, "backups")
+# Laporan bulanan ISP: dikirim tgl 1 jam ini (atau saat agent menyala setelahnya)
+MONTHLY_TIME = _get("MIKROTIK_MONTHLY_TIME", "08:00")       # kosong = mati
+
 # Perangkat lain yang dipantau hidup/matinya lewat ping DARI router (AP TP-Link, switch, server, CCTV...).
 # Format: Nama=IP;Nama lain=IP   contoh: BVR LT 1=192.168.3.5;BVR LT 2=192.168.3.6
 def _devices() -> dict[str, str]:

@@ -6,7 +6,7 @@ import logging
 import os
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from . import ai, checks, config, routeros
 
@@ -238,12 +238,157 @@ def _accumulate_daily(state: dict, snap: dict, metrics: dict) -> None:
         b[1] += r["tx_bps"] * dt / 8
 
 
+# ── kuota harian, tawaran pembatasan, rekap bulanan ─────────────────────────
+def _check_quota(state: dict, issues: dict) -> list[str]:
+    """Perangkat yang baru melewati MIKROTIK_QUOTA_GB hari ini → event (1x per perangkat per periode)."""
+    if config.QUOTA_GB <= 0:
+        return []
+    d = state.get("daily") or {}
+    period = str(d.get("since"))
+    alerted = state.setdefault("quota_alerted", {})
+    hits = []
+    for ip, (down, up, name) in (d.get("devices") or {}).items():
+        if down + up >= config.QUOTA_GB * 1e9 and alerted.get(ip) != period:
+            alerted[ip] = period
+            hits.append(ip)
+            _issue_event(issues, f"quota:{ip}", "peringatan",
+                         f"📦 {name or ip} ({ip}) sudah memakai {fmt_bytes(down + up)} hari ini "
+                         f"(batas wajar {config.QUOTA_GB:g} GB).")
+    for ip in [k for k, v in alerted.items() if v != period]:
+        del alerted[ip]
+    return hits
+
+
+def _issue_event(issues: dict, key: str, severity: str, msg: str) -> None:
+    issues[key] = {"severity": severity, "msg": msg, "event": True}
+
+
+def _make_offers(state: dict, quota_ips: list[str], new: dict, metrics: dict) -> list[str]:
+    from . import bandwidth
+    out = []
+    devs = (state.get("daily") or {}).get("devices") or {}
+    for ip in quota_ips:
+        name = devs.get(ip, [0, 0, None])[2] or ip
+        t = bandwidth.offer(ip, f"📦 {name} ({ip}) sudah memakai {fmt_bytes(sum(devs[ip][:2]))} hari ini.",
+                            cooldown_min=12 * 60)
+        if t:
+            out.append(t)
+    wans = [k.split(":", 1)[1] for k in new if k.startswith("wan_util:")]
+    top = metrics.get("top_devices") or []
+    if wans and top:
+        cap = sum(config.WAN_CAPACITY.get(w, 0) for w in wans) * 1e6
+        first = top[0]
+        share = max(first["down_bps"], first["up_bps"]) / cap * 100 if cap else 0
+        if share >= config.BW_OFFER_SHARE_PCT:
+            t = bandwidth.offer(first["ip"], f"🌐 Bandwidth {', '.join(wans)} penuh. {first['name']} ({first['ip']}) "
+                                             f"memakai {share:.0f}% kapasitas ({fmt_rate(first['down_bps'])}).")
+            if t:
+                out.append(t)
+    return out
+
+
+def _send_offers(state: dict, offers: list[str], dry_run: bool) -> None:
+    for t in offers:
+        if dry_run:
+            print("\n[TAWARAN via bot] " + t)
+            continue
+        from .notify import send_dm_via_bot
+        if not send_dm_via_bot(t, config.BW_ALLOWED):
+            # bot WhatsApp tidak jalan → kirim lewat jalur biasa, balasan harus ke nomor bot
+            deliver(state, t + "\n\n(Balas ke *nomor bot*, bukan ke nomor ini.)", dry_run)
+
+
+def _month(state: dict, ts: float) -> dict:
+    ym = datetime.fromtimestamp(ts).strftime("%Y-%m")
+    months = state.setdefault("monthly", {})
+    for old in sorted(months)[:-13]:
+        del months[old]
+    return months.setdefault(ym, {"polls": 0, "down_polls": 0, "unknown_polls": 0, "failover_polls": 0,
+                                  "rtt_sum": 0.0, "rtt_n": 0, "outages": 0, "outage_min": 0, "longest_min": 0,
+                                  "wan_bytes": 0.0, "interval": config.INTERVAL_SEC})
+
+
+def _accumulate_month(state: dict, snap: dict, metrics: dict, current: dict, recovered: dict) -> None:
+    mo = _month(state, snap["ts"])
+    mo["polls"] += 1
+    mo["interval"] = config.INTERVAL_SEC
+    if snap.get("unreachable"):
+        mo["unknown_polls"] += 1
+    elif "internet_down" in current:
+        mo["down_polls"] += 1
+    if "failover_active" in current:
+        mo["failover_polls"] += 1
+    for p in (snap.get("ping") or {}).values():
+        if p.get("avg_ms") is not None:
+            mo["rtt_sum"] += p["avg_ms"]
+            mo["rtt_n"] += 1
+    dt = metrics.get("dt") or 0
+    for name, r in (metrics.get("rates") or {}).items():
+        if name in config.WAN_CAPACITY:
+            mo["wan_bytes"] += (r["rx_bps"] + r["tx_bps"]) * dt / 8
+    a = recovered.get("internet_down")
+    if a:
+        dur = round((snap["ts"] - a["since"]) / 60)
+        mo["outages"] += 1
+        mo["outage_min"] += dur
+        mo["longest_min"] = max(mo["longest_min"], dur)
+
+
+def monthly_message(ym: str, mo: dict, label: str, partial: bool = False) -> str:
+    known = mo["polls"] - mo["unknown_polls"]
+    up_pct = 100 * (1 - mo["down_polls"] / known) if known else None
+    names = ["", "Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September",
+             "Oktober", "November", "Desember"]
+    y, m = ym.split("-")
+    lines = [f"📅 *Laporan ISP bulan {names[int(m)]} {y}{' (sejauh ini)' if partial else ''} — {label}*"]
+    if up_pct is not None:
+        icon = "✅" if up_pct >= 99.5 else "🟠" if up_pct >= 98 else "🔴"
+        lines.append(f"{icon} Internet tersedia: *{up_pct:.2f}%* dari waktu terpantau")
+    lines += [f"🔴 Internet putus: *{mo['outages']}x*, total ±{mo['outage_min']} menit"
+              + (f", terlama {mo['longest_min']} menit" if mo["outages"] else "")]
+    if mo["failover_polls"]:
+        lines.append(f"🔀 Memakai jalur cadangan: ±{mo['failover_polls'] * mo.get('interval', 60) // 60} menit")
+    if mo["rtt_n"]:
+        lines.append(f"🌐 Ping rata-rata: {mo['rtt_sum'] / mo['rtt_n']:.0f} ms")
+    if mo["wan_bytes"]:
+        lines.append(f"📦 Total trafik internet: {fmt_bytes(mo['wan_bytes'])}")
+    if mo["unknown_polls"]:
+        lines.append(f"❔ Router/komputer monitor tidak terpantau: ±{mo['unknown_polls'] * mo.get('interval', 60) // 60} menit")
+    lines.append("\nData ini bisa dipakai sebagai bukti saat komplain ke ISP.")
+    return "\n".join(lines)
+
+
+def monthly_due(state: dict, now: datetime | None = None) -> str | None:
+    """Bulan lalu (YYYY-MM) yang laporannya belum dikirim, setelah tgl 1 jam MONTHLY_TIME."""
+    if not config.MONTHLY_TIME:
+        return None
+    now = now or datetime.now()
+    try:
+        hh, mm = (int(x) for x in config.MONTHLY_TIME.split(":"))
+    except ValueError:
+        return None
+    if now.day == 1 and (now.hour, now.minute) < (hh, mm):
+        return None
+    prev = (now.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+    if state.get("monthly_sent") == prev or prev not in (state.get("monthly") or {}):
+        return None
+    return prev
+
+
+def send_monthly(state: dict, ym: str, dry_run: bool = False) -> str:
+    message = monthly_message(ym, state["monthly"][ym], config.ROUTER_NAME or state.get("identity") or config.HOST)
+    deliver(state, message, dry_run)
+    state["monthly_sent"] = ym
+    return message
+
+
 # ── satu siklus polling ─────────────────────────────────────────────────────
 def poll(state: dict, dry_run: bool = False, snap: dict | None = None) -> dict:
     snap = snap if snap is not None else take_snapshot(with_usage=_usage_due(time.time()))
     now = snap["ts"]
     issues, metrics = checks.evaluate(snap, state)
     _accumulate_usage(state, snap)
+    quota_ips = _check_quota(state, issues)
     label = router_label(snap)
     if snap.get("identity"):
         state["identity"] = snap["identity"]
@@ -321,11 +466,16 @@ def poll(state: dict, dry_run: bool = False, snap: dict | None = None) -> dict:
                   for a in reminders.values()]
         parts.append("\n".join(lines))
 
+    offers = _make_offers(state, quota_ips, new, metrics)
+    if offers and parts:
+        parts[0] += "\n\n💡 Saran pembatasan dikirim lewat chat pribadi dari nomor bot."
     message = "\n\n".join(parts) if parts else None
     deliver(state, message, dry_run)
+    _send_offers(state, offers, dry_run)
     gmsg = group_message(label, alerts, recovered, now)
     deliver(state, gmsg, dry_run, group=True)
     _accumulate_daily(state, snap, metrics)
+    _accumulate_month(state, snap, metrics, current, recovered)
 
     status = "OK" if not active else f"{len(active)} masalah aktif"
     log.info(f"[{label}] polling selesai — {status}; baru={len(new)} event={len(events)} "
@@ -567,6 +717,12 @@ def run_loop(dry_run: bool = False) -> None:
             poll(state, dry_run)
             if _report_due(state):
                 report(state, dry_run)
+            ym = monthly_due(state)
+            if ym:
+                send_monthly(state, ym, dry_run)
+            if config.BACKUP_TIME:
+                from . import backup
+                backup.run_if_due(state, dry_run)
             slot = closing_due(state)
             if slot:
                 send_closing(state, slot, dry_run)

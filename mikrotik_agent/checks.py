@@ -11,6 +11,8 @@ evaluate(snap, state) → (issues, metrics)
 sebelumnya, id log terakhir, uptime terakhir.
 """
 from __future__ import annotations
+import time
+from datetime import datetime
 import re
 
 from . import config
@@ -171,6 +173,14 @@ def evaluate(snap: dict, state: dict) -> tuple[dict, dict]:
             last_id = -1
         fresh = [e for e in logs["fails"] if e["id"] > last_id] if last_id >= 0 else []
         state["log_max_id"] = logs["max_id"]
+        if config.CONFIG_CHANGE_ALERT and last_id >= 0:
+            changed = [e for e in logs.get("changes", []) if e["id"] > last_id
+                       and config.BW_USER not in e["message"]]  # perubahan oleh bot #bw sudah dilaporkan sendiri
+            if changed:
+                lines = "; ".join(f"{e.get('time')} {e['message'][:160]}" for e in changed[-5:])
+                more = f" (+{len(changed) - 5} lainnya)" if len(changed) > 5 else ""
+                _issue(issues, "config_changed", "peringatan",
+                       f"⚙️ Pengaturan router DIUBAH: {lines}{more}", event=True)
         if len(fresh) >= config.LOGIN_FAIL_MAX:
             ips: dict[str, int] = {}
             for e in fresh:
@@ -181,6 +191,30 @@ def evaluate(snap: dict, state: dict) -> tuple[dict, dict]:
             _issue(issues, "login_fail_burst", "peringatan",
                    f"{len(fresh)} percobaan login GAGAL sejak polling terakhir"
                    + (f" dari: {top}" if top else "") + ". Kemungkinan brute force.", event=True)
+
+    # ── Perangkat baru pertama kali masuk jaringan ───────────────────────
+    macs = (snap.get("dhcp") or {}).get("macs")
+    if macs is not None and config.NEW_DEVICE_ALERT:
+        known = state.get("known_macs")
+        if known is None:  # pertama kali: semua perangkat sekarang dianggap dikenal
+            state["known_macs"] = {m: v.get("name") or "" for m, v in macs.items()}
+        else:
+            new = {m: v for m, v in macs.items() if m not in known}
+            for m, v in new.items():
+                known[m] = v.get("name") or ""
+            if new:
+                state.setdefault("new_devices", []).extend(
+                    {"mac": m, "ip": v.get("ip"), "name": v.get("name"),
+                     "time": datetime.fromtimestamp(snap.get("ts") or time.time()).isoformat(timespec="minutes")}
+                    for m, v in new.items())
+                del state["new_devices"][:-100]
+                if len(new) > 10:  # mis. setelah state dihapus: ringkas saja
+                    _issue(issues, "new_device", "info", f"{len(new)} perangkat baru tercatat di DHCP.", event=True)
+                else:
+                    desc = "; ".join(f"{v.get('name') or 'tanpa nama'} ({v.get('ip')}, MAC {m})" for m, v in new.items())
+                    _issue(issues, "new_device", "peringatan",
+                           f"📱 Perangkat BARU masuk jaringan: {desc}. Kalau tidak dikenal, cek siapa pemiliknya "
+                           "(mungkin password WiFi bocor).", event=True)
 
     # Bagian yang gagal dibaca (bukan masalah jaringan, tapi perlu tahu)
     important = {k: v for k, v in errors.items() if k in ("resource", "interfaces", "ping")}

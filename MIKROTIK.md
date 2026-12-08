@@ -93,6 +93,20 @@ Kalau internet putus total, komputer ini juga tidak bisa mengirim WhatsApp. Pesa
 terkirim ke grup begitu internet kembali, bersama kabar pulihnya. Gangguan sebagian (satu ISP putus tapi
 failover jalan, link ke cabang putus) langsung terkirim.
 
+### Keamanan & kontrol pemakaian
+
+| Fitur | Cara kerja | Pengaturan |
+|-------|-----------|------------|
+| 📱 **Perangkat baru** | Saat pertama dipasang, semua perangkat di DHCP dianggap dikenal. Setelah itu setiap MAC yang **baru pertama kali** masuk → alert. Tanya bot: `ada perangkat baru?` | `MIKROTIK_NEW_DEVICE_ALERT=1` |
+| ⚙️ **Perubahan pengaturan router** | Log router "... added/changed/removed by user@IP" → alert berisi siapa, kapan, apa. Perubahan oleh bot `#bw` tidak dilaporkan dua kali. Tanya bot: `siapa yang ubah setting router?` | `MIKROTIK_CONFIG_CHANGE_ALERT=1` |
+| 💾 **Backup konfigurasi harian** | Klik **`AKTIFKAN_BACKUP.bat`**. Agent login SSH sebagai `ai-monitor` (hanya baca, grup `monitor` diberi policy `ssh`), menjalankan `/export`, dan menyimpan `backups\router-*.rsc`. Password tidak ikut. Bila isinya berubah dari backup sebelumnya → WhatsApp ringkasan baris yang berubah | `MIKROTIK_BACKUP_TIME=12:00`, `MIKROTIK_BACKUP_KEEP=60`, `MIKROTIK_SSH_PORT=22` |
+| 📦 **Batas kuota harian** | Perangkat yang melewati N GB sejak laporan pagi → alert 1x per hari, plus tawaran pembatasan | `MIKROTIK_QUOTA_GB=10` (0 = mati) |
+| 💡 **Tawaran pembatasan** | Saat kuota lewat, atau saat WAN penuh dan 1 perangkat memakai ≥ 40% kapasitas, bot mengirim **chat pribadi dari nomor bot** ke pemilik: "Batasi ↑2M ↓5M? Balas *ya KODE*". Tidak ada yang berubah tanpa balasan kode yang benar dari nomor `MIKROTIK_BW_ALLOWED` dalam 10 menit. Butuh fitur `#bw` aktif | `MIKROTIK_BW_OFFER=1`, `MIKROTIK_BW_OFFER_RATE=2M/5M`, `MIKROTIK_BW_OFFER_SHARE=40`, `MIKROTIK_BW_OFFER_MIN=10` |
+| 📅 **Laporan bulanan ISP** | Tiap tanggal 1: persentase internet tersedia, jumlah & total menit putus, putus terlama, ping rata-rata, pemakaian jalur cadangan, total trafik. Tanya bot: `laporan bulan ini` | `MIKROTIK_MONTHLY_TIME=08:00` |
+
+Memulihkan backup: Winbox → Files → upload file `.rsc`, lalu Terminal: `/import file-name=router-xxxx.rsc`.
+Isi ulang password user/PPPoE/WiFi secara manual karena tidak ikut di-backup.
+
 ### Pantau perangkat lain (AP TP-Link, switch, server, CCTV)
 
 Klik dua kali **`PANTAU_PERANGKAT.bat`**, lalu tambahkan nama dan IP perangkat (contoh: `BVR LT 1` →
